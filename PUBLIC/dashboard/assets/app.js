@@ -67,7 +67,8 @@
         el.className = `toast toast-${type}`;
 
         const icon = { ok: '✓', error: '✕', warn: '⚠' }[type] || '•';
-        el.innerHTML = `<span>${icon}</span><span>${message}</span>`;
+        el.innerHTML = `<span>${icon}</span><span></span>`;
+        el.lastElementChild.textContent = String(message);
 
         container.appendChild(el);
 
@@ -148,11 +149,10 @@
         const empty = tbody.querySelector('.empty-state');
         if (empty) empty.closest('tr')?.remove();
 
-        const id  = 'blocked-' + btoa(ip).replace(/=/g, '');
-        if (document.getElementById(id)) return;
+        if (Array.from(tbody.querySelectorAll('[data-blocked-ip]')).some(row => row.dataset.blockedIp === ip)) return;
 
         const tr  = document.createElement('tr');
-        tr.id     = id;
+        tr.dataset.blockedIp = ip;
         tr.innerHTML = `
             <td><span class="mono">${escHtml(ip)}</span></td>
             <td><button class="btn btn-sm btn-outline" onclick="unblockIP('${escHtml(ip)}')">Unblock</button></td>
@@ -163,14 +163,13 @@
     }
 
     function removeBlockedRow(ip) {
-        const id  = 'blocked-' + btoa(ip).replace(/=/g, '');
-        const row = document.getElementById(id);
+        const row = Array.from(document.querySelectorAll('[data-blocked-ip]')).find(item => item.dataset.blockedIp === ip);
         if (row) {
             row.style.animation = 'toastOut 0.3s ease both';
             row.addEventListener('animationend', () => row.remove());
         }
         const count = document.getElementById('blockedCount');
-        if (count) count.textContent = Math.max(0, parseInt(count.textContent || '1') - 1);
+        if (row && count) count.textContent = Math.max(0, parseInt(count.textContent || '1') - 1);
     }
 
     // ─── WHITELIST ────────────────────────────────────────────
@@ -218,12 +217,17 @@
                 ? items.map(item => `
                     <div class="wl-item">
                         <span class="mono">${escHtml(item)}</span>
-                        <button class="btn btn-xs btn-ghost" onclick="removeWhitelist('${type}','${escHtml(item)}')">✕</button>
+                        <button class="btn btn-xs btn-ghost whitelist-remove" data-type="${escHtml(type)}" data-value="${escHtml(item)}">✕</button>
                     </div>`).join('')
                 : '<span class="text-muted small">None</span>';
             return `<div class="wl-group"><div class="wl-group-label">${label}</div>${rows}</div>`;
         }).join('');
     }
+
+    document.addEventListener('click', event => {
+        const button = event.target.closest('.whitelist-remove');
+        if (button) window.removeWhitelist(button.dataset.type, button.dataset.value);
+    });
 
     // ─── LOGS — DOWNLOAD ──────────────────────────────────────
 
@@ -267,7 +271,7 @@
 
         if (!domains.length) { toast('Select at least one domain', 'warn'); return; }
 
-        const label = range === 'specific' ? `day ${specific}` : `last ${range} days`;
+        const label = range === 'specific' ? `day ${specific}` : `logs older than ${range} days`;
         if (!confirm(`Delete logs for ${domains.join(', ')} — ${label}?\n\nThis cannot be undone.`)) return;
 
         const res = await api('delete_logs', { domains, range, specific_day: specific });

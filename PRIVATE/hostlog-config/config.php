@@ -47,7 +47,7 @@ $domain_thresholds = [
     // 'sub.example.com' => ['requests_per_hour' => 1000, 'requests_per_day' => 8000],
 ];
 
-// --- WHITELIST (synced with analyzer config.json) ---
+// --- WHITELIST (separate from the local analyzer config.json) ---
 $whitelist = [
     'ips'          => [],
     'paths'        => [],

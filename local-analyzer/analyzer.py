@@ -77,8 +77,8 @@ LOG_PATTERN = re.compile(
     r'^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]'
     r'\s*\|\s*(?P<ip>[\d\.a-fA-F:]+)'
     r'\s*\|\s*(?P<method>[A-Z]+)\s+(?P<path>\S+)'
-    r'\s*\|\s*Ref:(?P<referer>\S+)'
-    r'\s*\|\s*UA:(?P<ua>.+?)(?:\s*\|\s*(?P<custom_key>\w+):(?P<custom_value>.+))?$'
+    r'\s*\|\s*Ref:(?P<referer>.*?)'
+    r'\s*\|\s*UA:(?P<ua>.*?)(?:\s*\|\s*(?P<custom_key>\w+):(?P<custom_value>.*))?$'
 )
 
 def parse_line(line):
@@ -165,12 +165,12 @@ def classify_threat(reason):
         return 'DoS indicator'
     if 'persistent' in r:
         return 'Persistent threat'
+    if 'referer' in r:
+        return 'Cross-site login attempt'
     if 'login' in r:
         return 'Brute force'
     if 'distributed' in r:
         return 'Distributed scan'
-    if 'referer' in r:
-        return 'Cross-site login attempt'
     if 'sensitive path' in r:
         return 'Reconnaissance / scan'
     if 'user agent' in r:
@@ -353,20 +353,21 @@ def analyze(entries, domain_name, domain_thresholds=None):
                                     'severity': 'HIGH'})
 
     # Threshold alerts — req/day
-    for ip, total in ip_total.items():
+    for ip, days in ip_daily_counts.items():
         if ip in admin_ips:
             continue
-        if total >= thresholds['requests_per_day']:
-            reason = f"{total} req/day"
-            alerts_list.append({'ip': ip, 'when': 'all days', 'count': total,
-                                'reason': reason, 'threat': classify_threat(reason),
-                                'severity': 'HIGH'})
+        for day, count in days.items():
+            if count >= thresholds['requests_per_day']:
+                reason = f"{count} req/day"
+                alerts_list.append({'ip': ip, 'when': day, 'count': count,
+                                    'reason': reason, 'threat': classify_threat(reason),
+                                    'severity': 'HIGH'})
 
     # Persistent IP alerts
     for ip, days in ip_daily.items():
         if ip in admin_ips:
             continue
-        if len(days) >= PERSISTENT_IP_DAYS:
+        if len(days) >= thresholds.get('persistent_ip_days', 3):
             day_list = sorted(days)
             reason   = f"active across {len(days)} days ({day_list[0]} → {day_list[-1]})"
             alerts_list.append({'ip': ip, 'when': f"{day_list[0]} → {day_list[-1]}",
@@ -384,7 +385,7 @@ def analyze(entries, domain_name, domain_thresholds=None):
 
     # XML-RPC abuse
     for ip, count in ip_xmlrpc.items():
-        if count >= XMLRPC_THRESHOLD:
+        if count >= thresholds.get('xmlrpc_posts_per_session', 5):
             reason = f"{count} POST requests to xmlrpc.php"
             alerts_list.append({'ip': ip, 'when': 'session', 'count': count,
                                 'reason': reason, 'threat': classify_threat('xmlrpc'),
@@ -393,8 +394,8 @@ def analyze(entries, domain_name, domain_thresholds=None):
     # User enumeration → attack sequence
     for ip, timestamps in ip_user_enum.items():
         reason = f"probed user enumeration endpoint ({len(timestamps)}x)"
-        severity = 'HIGH' if ip_xmlrpc.get(ip, 0) >= XMLRPC_THRESHOLD else 'MEDIUM'
-        if ip_xmlrpc.get(ip, 0) >= XMLRPC_THRESHOLD:
+        severity = 'HIGH' if ip_xmlrpc.get(ip, 0) >= thresholds.get('xmlrpc_posts_per_session', 5) else 'MEDIUM'
+        if ip_xmlrpc.get(ip, 0) >= thresholds.get('xmlrpc_posts_per_session', 5):
             reason += ' followed by XML-RPC attack'
         alerts_list.append({'ip': ip, 'when': timestamps[0].strftime('%Y-%m-%d %H:%M'),
                             'count': len(timestamps), 'reason': reason,
@@ -404,12 +405,12 @@ def analyze(entries, domain_name, domain_thresholds=None):
     # Group minutes where many different IPs sent similar request counts
     suspicious_windows = []
     for minute, ips in minute_bucket_ips.items():
-        if len(ips) >= DISTRIBUTED_SCAN_MIN:
+        if len(ips) >= thresholds.get('distributed_scan_min_ips', 5):
             counts = [minute_bucket_count[minute][ip] for ip in ips]
             avg    = sum(counts) / len(counts)
             # Require a minimum average to avoid flagging normal organic traffic
             # (e.g. 5 visitors each making 1 request in the same minute)
-            if avg < DISTRIBUTED_SCAN_MIN_AVG:
+            if avg < thresholds.get('distributed_scan_min_avg', 3):
                 continue
             # Check if counts are suspiciously uniform (all within 20% of average)
             uniform = all(abs(c - avg) / avg < 0.2 for c in counts)

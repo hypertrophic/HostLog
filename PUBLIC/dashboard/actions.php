@@ -23,7 +23,7 @@ $_SESSION['last_activity'] = time();
 // ─── CSRF CHECK ─────────────────────────────────────────────
 
 $csrfToken = $_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
-if ($csrfToken !== ($_SESSION['csrf_token'] ?? '')) {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || empty($_SESSION['csrf_token']) || !is_string($csrfToken) || !hash_equals($_SESSION['csrf_token'], $csrfToken)) {
     echo json_encode(['ok' => false, 'error' => 'Invalid CSRF token']);
     exit;
 }
@@ -124,10 +124,12 @@ switch ($action) {
         $configPath = __DIR__ . '/whitelist.json';
         $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : ['ips' => [], 'paths' => [], 'user_agents' => []];
 
-        if (in_array($value, $wl[$type])) respondError('Already in whitelist');
+        if (!is_array($wl)) respondError('Invalid whitelist file');
+        foreach (['ips', 'paths', 'user_agents'] as $key) $wl[$key] = $wl[$key] ?? [];
+        if (in_array($value, $wl[$type], true) || in_array($value, $whitelist[$type] ?? [], true)) respondError('Already in whitelist');
         $wl[$type][] = $value;
 
-        file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX);
+        if (file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX) === false) respondError('Failed to write whitelist');
         respondOk(['message' => "Added {$value} to whitelist"]);
 
     // --- Remove from whitelist ---
@@ -135,18 +137,26 @@ switch ($action) {
         $type  = $_POST['type']  ?? '';
         $value = trim($_POST['value'] ?? '');
 
+        if (!in_array($type, ['ips', 'paths', 'user_agents'], true)) respondError('Invalid whitelist type');
+        if (in_array($value, $whitelist[$type] ?? [], true)) respondError('Remove this entry from the dashboard config file');
         $configPath = __DIR__ . '/whitelist.json';
-        $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : ['ips' => [], 'paths' => [], 'user_agents' => []];
-
+        $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : [];
+        $wl = is_array($wl) ? $wl : [];
+        foreach (['ips', 'paths', 'user_agents'] as $key) $wl[$key] = $wl[$key] ?? [];
         $wl[$type] = array_values(array_filter($wl[$type], fn($v) => $v !== $value));
-        file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX);
+        if (file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX) === false) respondError('Failed to write whitelist');
         respondOk(['message' => "Removed {$value} from whitelist"]);
 
     // --- Get whitelist ---
     case 'get_whitelist':
         $configPath = __DIR__ . '/whitelist.json';
-        $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : ['ips' => [], 'paths' => [], 'user_agents' => []];
-        respondOk(['whitelist' => $wl]);
+        $runtime = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : [];
+        $runtime = is_array($runtime) ? $runtime : [];
+        $effective = [];
+        foreach (['ips', 'paths', 'user_agents'] as $type) {
+            $effective[$type] = array_values(array_unique(array_merge($whitelist[$type] ?? [], $runtime[$type] ?? [])));
+        }
+        respondOk(['whitelist' => $effective]);
 
     // --- Download logs ---
     case 'download_logs':
@@ -281,7 +291,7 @@ function buildAnalyzerConfig(): array {
            $known_good_bots, $hosting_ipv6_prefixes;
     return [
         'thresholds'               => $thresholds,
-        'whitelist'                => $whitelist,
+        'whitelist'                => array_map(fn($type) => array_merge($whitelist[$type] ?? [], (json_decode(@file_get_contents(__DIR__ . '/whitelist.json'), true) ?: [])[$type] ?? []), array_combine(['ips','paths','user_agents'], ['ips','paths','user_agents'])),
         'login_paths'              => $login_paths,
         'wordpress_internal_paths' => $wordpress_internal_paths,
         'sensitive_paths'          => $sensitive_paths,

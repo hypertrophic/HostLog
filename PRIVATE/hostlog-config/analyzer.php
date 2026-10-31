@@ -44,7 +44,7 @@ class HostLogAnalyzer {
         $line = trim($line);
         if ($line === '') return null;
 
-        $pattern = '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*\|\s*([\d\.a-fA-F:]+)\s*\|\s*([A-Z]+)\s+(\S+)\s*\|\s*Ref:(\S+)\s*\|\s*UA:(.+?)(?:\s*\|\s*(\w+):(.+))?$/';
+        $pattern = '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*\|\s*([\d\.a-fA-F:]+)\s*\|\s*([A-Z]+)\s+(\S+)\s*\|\s*Ref:(.*?)\s*\|\s*UA:(.*?)(?:\s*\|\s*(\w+):(.*))?$/';
 
         if (!preg_match($pattern, $line, $m)) return null;
 
@@ -154,9 +154,9 @@ class HostLogAnalyzer {
         if (str_contains($r, 'req/hour'))     return 'DDoS indicator';
         if (str_contains($r, 'req/day'))      return 'DoS indicator';
         if (str_contains($r, 'persistent'))   return 'Persistent threat';
+        if (str_contains($r, 'referer'))      return 'Cross-site login attempt';
         if (str_contains($r, 'login'))        return 'Brute force';
         if (str_contains($r, 'distributed'))  return 'Distributed scan';
-        if (str_contains($r, 'referer'))      return 'Cross-site login attempt';
         if (str_contains($r, 'sensitive'))    return 'Reconnaissance / scan';
         if (str_contains($r, 'user agent'))   return 'Automated scanner';
         if (str_contains($r, 'empty') && str_contains($r, 'agent')) return 'Suspicious bot';
@@ -261,7 +261,7 @@ class HostLogAnalyzer {
             }
 
             // Custom field
-            if ($e['custom_key'] && $e['custom_value']) {
+            if ($e['custom_key'] !== null && $e['custom_value'] !== null) {
                 $k = $e['custom_key'];
                 $v = $e['custom_value'];
                 $customCounts[$k][$v] = ($customCounts[$k][$v] ?? 0) + 1;
@@ -350,13 +350,15 @@ class HostLogAnalyzer {
         }
 
         // req/day alerts
-        foreach ($ipTotal as $ip => $total) {
+        foreach ($ipDailyCounts as $ip => $days) {
             if (isset($adminIps[$ip])) continue;
-            if ($total >= $t['requests_per_day']) {
-                $reason = "{$total} req/day";
-                $threat = $this->classifyThreat($reason);
-                $alerts[] = ['ip' => $ip, 'when' => 'all days', 'count' => $total,
-                             'reason' => $reason, 'threat' => $threat, 'severity' => 'HIGH'];
+            foreach ($days as $day => $count) {
+                if ($count >= $t['requests_per_day']) {
+                    $reason = "{$count} req/day";
+                    $threat = $this->classifyThreat($reason);
+                    $alerts[] = ['ip' => $ip, 'when' => $day, 'count' => $count,
+                                 'reason' => $reason, 'threat' => $threat, 'severity' => 'HIGH'];
+                }
             }
         }
 

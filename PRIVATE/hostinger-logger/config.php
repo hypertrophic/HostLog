@@ -25,6 +25,12 @@ $host_map = [
 // Add your server's internal IPs and any static IP you want to exclude.
 $ignore_ips = ['127.0.0.1', '::1'];
 
+// --- TRUSTED PROXIES ---
+// Forwarded IP headers are ignored unless REMOTE_ADDR matches one of these
+// IPs or CIDR ranges. Only list proxies that overwrite client-supplied headers.
+// For Cloudflare, configure the current official Cloudflare IP ranges.
+$trusted_proxies = [];
+
 // --- CUSTOM FIELD ---
 // Optionally extract a custom value from the URL path for a specific domain.
 // Useful for tracking identifiers like member IDs, product slugs, etc.

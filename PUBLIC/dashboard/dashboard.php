@@ -38,6 +38,8 @@ $runtimeWhitelist = file_exists($wlPath)
     ? json_decode(file_get_contents($wlPath), true)
     : ['ips' => [], 'paths' => [], 'user_agents' => []];
 
+$runtimeWhitelist = is_array($runtimeWhitelist) ? $runtimeWhitelist : [];
+$runtimeWhitelist += ['ips' => [], 'paths' => [], 'user_agents' => []];
 $effectiveWhitelist = [
     'ips'          => array_merge($whitelist['ips'],         $runtimeWhitelist['ips']),
     'paths'        => array_merge($whitelist['paths'],       $runtimeWhitelist['paths']),
@@ -145,7 +147,7 @@ function domainOptions(array $host_map): string {
         <span class="logo-icon">⬡</span>
         <div>
             <span class="logo-text">HostLog</span>
-            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.0.0</div>
+            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.1.0</div>
         </div>
     </div>
     <nav class="sidebar-nav">
@@ -457,21 +459,18 @@ function domainOptions(array $host_map): string {
                 <span class="count-badge" id="blockedCount"><?= count($blockedIPs) ?></span>
             </div>
             <div id="blockedList">
-            <?php if (empty($blockedIPs)): ?>
-            <div class="empty-state">No IPs currently blocked.</div>
-            <?php else: ?>
             <table class="data-table">
                 <thead><tr><th>IP Address</th><th>Action</th></tr></thead>
                 <tbody id="blockedTableBody">
+                <?php if (empty($blockedIPs)): ?><tr><td colspan="2" class="empty-state">No IPs currently blocked.</td></tr><?php endif; ?>
                 <?php foreach ($blockedIPs as $ip): ?>
-                <tr id="blocked-<?= md5($ip) ?>">
+                <tr data-blocked-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">
                     <td><span class="mono"><?= htmlspecialchars($ip) ?></span></td>
                     <td><button class="btn btn-sm btn-outline" onclick="unblockIP('<?= htmlspecialchars($ip) ?>')">Unblock</button></td>
                 </tr>
                 <?php endforeach; ?>
                 </tbody>
             </table>
-            <?php endif; ?>
             </div>
         </div>
     </section>
@@ -522,7 +521,7 @@ function domainOptions(array $host_map): string {
                     <?php else: foreach ($items as $item): ?>
                     <div class="wl-item">
                         <span class="mono"><?= htmlspecialchars($item) ?></span>
-                        <button class="btn btn-xs btn-ghost" onclick="removeWhitelist('<?= $type ?>', '<?= htmlspecialchars($item) ?>')">✕</button>
+                        <button class="btn btn-xs btn-ghost whitelist-remove" data-type="<?= htmlspecialchars($type, ENT_QUOTES) ?>" data-value="<?= htmlspecialchars($item, ENT_QUOTES) ?>">✕</button>
                     </div>
                     <?php endforeach; endif; ?>
                 </div>
@@ -577,9 +576,9 @@ function domainOptions(array $host_map): string {
                     <div class="field-wrap">
                         <label>Range</label>
                         <select id="delRange" onchange="toggleSpecificDay()">
-                            <option value="30">Last 30 days</option>
-                            <option value="60">Last 60 days</option>
-                            <option value="90">Last 90 days</option>
+                            <option value="30">Older than 30 days</option>
+                            <option value="60">Older than 60 days</option>
+                            <option value="90">Older than 90 days</option>
                             <option value="specific">Specific day</option>
                         </select>
                     </div>

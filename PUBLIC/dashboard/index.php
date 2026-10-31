@@ -113,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) {
             </button>
         </form>
 
-        <p class="login-footer">HostLog v3.0.0</p>
+        <p class="login-footer">HostLog v3.1.0</p>
     </div>
 </div>
 

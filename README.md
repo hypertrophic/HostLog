@@ -1,4 +1,4 @@
-# HostLog - v3.0.0
+# HostLog - v3.1.0
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/hypertrophic/HostLog)
 
 A logging, analysis, and threat detection system for PHP sites hosted on **Hostinger Web Hosting**. Built to fill the gap left by Hostinger's lack of accessible raw access logs.
@@ -59,7 +59,7 @@ Hostinger shared hosting does not provide terminal access or raw Apache/Nginx lo
 ### Features
 
 - Cloudflare and proxy-aware IP detection — supports `CF-Connecting-IP`, `X-Real-IP`, and `X-Forwarded-For`
-- Spoofing-resistant — validates IP headers before trusting them
+- Proxy headers are only trusted from configured proxy IPs/CIDRs; untrusted headers are ignored
 - Log injection prevention — strips newlines and control characters from all fields
 - Automatic daily log files — one file per domain per day
 - Automatic log rotation — archives files that exceed a configurable size limit
@@ -152,6 +152,7 @@ Visit your site and check the logs folder. You should see:
 | `LOG_BASE_PATH` | `string` | Absolute path to log storage folder |
 | `$host_map` | `array` | Domain → folder name mapping |
 | `$ignore_ips` | `array` | IPs that will never be logged |
+| `$trusted_proxies` | `array` | Trusted proxy IPs or CIDRs allowed to supply forwarding headers; empty by default |
 | `$custom_field` | `array\|null` | Custom field extraction config, or `null` to disable |
 | `LOG_MAX_SIZE` | `int` | Max log file size in bytes before rotation (default: 5MB) |
 | `CUSTOM_FIELD_PATTERN` | `string\|null` | Optional regex to validate extracted custom field values. Set to `null` to accept any value. |
@@ -177,7 +178,7 @@ This prevents noise like `robots.txt` from appearing as custom field values in y
 
 ### Cloudflare users
 
-If your site is behind Cloudflare, the logger automatically reads the real visitor IP from the `CF-Connecting-IP` header. No configuration needed.
+By default forwarded IP headers are ignored. To log visitor IPs behind Cloudflare or another reverse proxy, add its current IP ranges as IPs or CIDRs to `$trusted_proxies` in the logger config. Only trust proxies that overwrite client-supplied forwarding headers; otherwise visitors can spoof their IP. Keep the provider's published ranges up to date. When updating an existing installation, add this setting to your existing logger config.
 
 ### Security notes
 
@@ -334,7 +335,7 @@ Add trusted IPs, paths, or user agents to `config.json` to exclude them from ana
 
 ## Part 3 — Dashboard
 
-A browser-based interface hosted on your server. Password protected. Runs the full analysis engine in PHP — no Python or terminal required.
+A browser-based interface hosted on your server. Password protected. Runs the full analysis engine in PHP 8.0 or newer — no Python or terminal required.
 
 ### Features
 
@@ -356,11 +357,11 @@ A browser-based interface hosted on your server. Password protected. Runs the fu
 
 **Whitelist manager**
 - Add or remove IPs, paths, or user agents at runtime
-- Changes are stored in `whitelist.json` and merged with config on next load
+- Changes are stored in `whitelist.json` and merged with config on next load. Entries defined in the dashboard config must be removed from that file.
 
 **Log management**
 - Download raw or filtered logs by domain and date range
-- Delete logs by domain with time range selector (30 / 60 / 90 days or specific day)
+- Delete logs by domain that are older than 30 / 60 / 90 days, or from a specific day
 - Confirmation step before deletion
 
 **Custom field export** *(only shown if a custom field is configured)*
@@ -484,6 +485,10 @@ Visit `https://yourdomain.com/dashboard/` — you will be prompted to log in.
 | `$domain_thresholds` | Per-domain threshold overrides |
 
 ---
+
+## Regression tests
+
+Run `python3 -m unittest discover -s tests -v` from the repository root. PHP is required for the PHP and dashboard integration tests; tests requiring PHP are skipped if it is unavailable. For the optional browser checks, install Playwright (`npm install --no-save playwright`), install Chromium, then run `node tests/browser_test.cjs` with `CHROMIUM_PATH` set to the Chromium executable if it is not `/usr/bin/chromium`.
 
 ## License
 
