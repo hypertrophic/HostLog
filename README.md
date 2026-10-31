@@ -5,6 +5,8 @@ A logging, analysis, and threat detection system for PHP sites hosted on **Hosti
 
 ---
 
+> **WordPress development:** The experimental WordPress plugin lives in [`wordpress/`](wordpress/README.md) on the development branch. The existing 3.x components below remain available.
+
 ## Three parts, one system
 
 | | Logger | Analyzer | Dashboard |
