@@ -44,11 +44,13 @@ class HostLogAnalyzer {
         $line = trim($line);
         if ($line === '') return null;
 
-        $pattern = '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*\|\s*([\d\.a-fA-F:]+)\s*\|\s*([A-Z]+)\s+(\S+)\s*\|\s*Ref:(.*?)\s*\|\s*UA:(.*?)(?:\s*\|\s*(\w+):(.*))?$/';
+        // Status was added in 3.2; older lines without it still parse.
+        $pattern = '/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*\|\s*([\d\.a-fA-F:]+)\s*\|\s*([A-Z]+)\s+(\S+)(?:\s*\|\s*Status:(\d{3}|-))?\s*\|\s*Ref:(.*?)\s*\|\s*UA:(.*?)(?:\s*\|\s*(\w+):(.*))?$/';
 
         if (!preg_match($pattern, $line, $m)) return null;
 
         $ts = $m[1];
+        [$normPath, $query] = self::normalizePath(trim($m[4]));
         return [
             'timestamp'    => $ts,
             'ts_hour'      => substr($ts, 0, 13),   // "2026-04-12 14"
@@ -57,10 +59,13 @@ class HostLogAnalyzer {
             'ip'           => trim($m[2]),
             'method'       => strtoupper(trim($m[3])),
             'path'         => trim($m[4]),
-            'referer'      => trim($m[5]),
-            'ua'           => trim($m[6]),
-            'custom_key'   => isset($m[7]) && $m[7] !== '' ? trim($m[7]) : null,
-            'custom_value' => isset($m[8]) && $m[8] !== '' ? trim($m[8]) : null,
+            'norm_path'    => $normPath,
+            'query'        => $query,
+            'status'       => isset($m[5]) && ctype_digit($m[5]) ? (int)$m[5] : null,
+            'referer'      => trim($m[6]),
+            'ua'           => trim($m[7]),
+            'custom_key'   => isset($m[8]) && $m[8] !== '' ? trim($m[8]) : null,
+            'custom_value' => isset($m[9]) && $m[9] !== '' ? trim($m[9]) : null,
         ];
     }
 
@@ -98,9 +103,8 @@ class HostLogAnalyzer {
 
     private function isWhitelisted(array $entry): bool {
         if (in_array($entry['ip'], $this->whitelist['ips'])) return true;
-        $pathLower = strtolower($entry['path']);
         foreach ($this->whitelist['paths'] as $p) {
-            if (str_starts_with($pathLower, strtolower($p))) return true;
+            if (str_starts_with($entry['norm_path'], strtolower($p))) return true;
         }
         $uaLower = strtolower($entry['ua']);
         foreach ($this->whitelist['user_agents'] as $ua) {
@@ -174,10 +178,73 @@ class HostLogAnalyzer {
         return 'LOW';
     }
 
-    private function startsWith(string $haystack, array $needles): bool {
-        $h = strtolower($haystack);
+    // ─── PATH NORMALIZATION AND MATCHING ────────────────────
+    // Attackers hide probes with encoding (/%73hell.php), extra slashes (//xmlrpc.php),
+    // dot segments (/a/../wp-login.php) or sub-folders (/blog/xmlrpc.php). Every path is
+    // cleaned the same way before any rule is checked. Keep in sync with analyzer.py.
+
+    /** Returns [normalized lowercase path, normalized lowercase query]. */
+    public static function normalizePath(string $raw): array {
+        $q     = strpos($raw, '?');
+        $path  = $q === false ? $raw : substr($raw, 0, $q);
+        $query = $q === false ? '' : substr($raw, $q + 1);
+
+        $path  = self::decodeRepeated($path);
+        $query = self::decodeRepeated($query);
+
+        $path = str_replace('\\', '/', $path);
+        $path = preg_replace('/[\x00-\x1F\x7F]/', '', $path);
+        $path = strtolower($path);
+
+        $out = [];
+        foreach (explode('/', $path) as $seg) {
+            if ($seg === '' || $seg === '.') continue;
+            if ($seg === '..') { array_pop($out); continue; }
+            $out[] = $seg;
+        }
+        $norm = '/' . implode('/', $out);
+        if ($norm !== '/' && str_ends_with($path, '/')) $norm .= '/';
+
+        return [$norm, strtolower(preg_replace('/[\x00-\x1F\x7F]/', '', $query))];
+    }
+
+    private static function decodeRepeated(string $s): string {
+        for ($i = 0; $i < 3; $i++) {
+            $d = rawurldecode($s);
+            if ($d === $s) break;
+            $s = $d;
+        }
+        return $s;
+    }
+
+    /**
+     * True if $needle appears in $path at a folder boundary and is followed by the
+     * end of the path or one of / . - _ ~  ('/config' matches '/x/config.php',
+     * not '/configurator'). A needle with '?' matches a query parameter instead.
+     */
+    public static function pathMatches(string $path, string $query, string $needle): bool {
+        $needle = strtolower($needle);
+        $qpos   = strpos($needle, '?');
+        if ($qpos !== false) {
+            $param = substr($needle, $qpos + 1);
+            $np    = substr($needle, 0, $qpos);
+            if ($param === '' || !str_contains('&' . $query, '&' . $param)) return false;
+            return $np === '' || $np === '/' || self::pathMatches($path, '', $np);
+        }
+        $needle = rtrim($needle, '/');
+        if ($needle === '') return $path === '/';
+        $offset = 0;
+        while (($pos = strpos($path, $needle, $offset)) !== false) {
+            $after = $path[$pos + strlen($needle)] ?? '';
+            if ($after === '' || strpbrk($after, '/.-_~') !== false) return true;
+            $offset = $pos + 1;
+        }
+        return false;
+    }
+
+    private function matchesAny(array $e, array $needles): bool {
         foreach ($needles as $n) {
-            if (str_starts_with($h, $n)) return true;
+            if (self::pathMatches($e['norm_path'], $e['query'], $n)) return true;
         }
         return false;
     }
@@ -194,6 +261,8 @@ class HostLogAnalyzer {
         $ipDaily       = [];
         $ipDailyCounts = [];
         $ipLoginHour   = [];
+        $ipLoginOkHour = [];
+        $ipFlaggedAny  = [];
         $ipXmlrpc      = [];
         $ipUserEnum    = [];
         $ipAdminHits   = [];
@@ -224,7 +293,7 @@ class HostLogAnalyzer {
             $hour   = $e['ts_hour'];
             $minute = $e['ts_minute'];
             $day    = $e['ts_day'];
-            $path   = strtolower($e['path']);
+            $path   = $e['norm_path'];
             $ua     = strtolower($e['ua']);
             $method = $e['method'];
 
@@ -237,7 +306,7 @@ class HostLogAnalyzer {
             $minuteCounts[$minute][$ip]      = ($minuteCounts[$minute][$ip] ?? 0) + 1;
 
             // Admin session tracking
-            if (str_starts_with($path, '/wp-admin/')) {
+            if (str_contains($path, '/wp-admin/')) {
                 $ipAdminHits[$ip]                          = ($ipAdminHits[$ip] ?? 0) + 1;
                 $ipAdminPaths[$ip][strtok($path, '?')]     = true;
                 foreach ($adminUA as $kw) {
@@ -245,18 +314,23 @@ class HostLogAnalyzer {
                 }
             }
 
-            // Login tracking
-            if ($method === 'POST' && $this->startsWith($path, $this->loginPaths)) {
+            // Login tracking. WordPress answers a failed login with 200 and a
+            // successful one with a redirect, so a redirect is counted separately.
+            $isLoginPost = $method === 'POST' && $this->matchesAny($e, $this->loginPaths);
+            if ($isLoginPost) {
                 $ipLoginHour[$ip][$hour] = ($ipLoginHour[$ip][$hour] ?? 0) + 1;
+                if (in_array($e['status'], [301, 302, 303], true)) {
+                    $ipLoginOkHour[$ip][$hour] = ($ipLoginOkHour[$ip][$hour] ?? 0) + 1;
+                }
             }
 
             // XML-RPC tracking
-            if ($method === 'POST' && $this->startsWith($path, $this->xmlrpcPaths)) {
+            if ($method === 'POST' && $this->matchesAny($e, $this->xmlrpcPaths)) {
                 $ipXmlrpc[$ip] = ($ipXmlrpc[$ip] ?? 0) + 1;
             }
 
             // User enum tracking
-            if ($this->startsWith($path, $this->userEnumPaths)) {
+            if ($this->matchesAny($e, $this->userEnumPaths)) {
                 $ipUserEnum[$ip][] = $e['ts_minute'];
             }
 
@@ -269,25 +343,24 @@ class HostLogAnalyzer {
                 if (!$cfMax || $e['timestamp'] > $cfMax) $cfMax = $e['timestamp'];
             }
 
-            // Per-entry flagging
-            if ($flaggedCapped) continue;
+            // Per-entry flagging (always evaluated; only storage is capped)
             $entryFlags = [];
 
             // Suspicious login referer
-            if ($method === 'POST' && $this->startsWith($path, $this->loginPaths)) {
+            if ($isLoginPost) {
                 $ref = strtolower($e['referer']);
                 if ($ref !== '-' && !str_contains($ref, strtolower($domainName))) {
                     $entryFlags[] = 'suspicious login referer';
                 }
             }
 
-            if ($this->startsWith($path, $this->shellPaths)) {
+            if ($this->matchesAny($e, $this->shellPaths)) {
                 $entryFlags[] = 'shell probe';
-            } elseif ($this->startsWith($path, $this->exposurePaths)) {
+            } elseif ($this->matchesAny($e, $this->exposurePaths)) {
                 $entryFlags[] = 'exposure path (backup/dump)';
-            } elseif ($this->startsWith($path, $this->wpInternal)) {
+            } elseif ($this->matchesAny($e, $this->wpInternal)) {
                 continue;
-            } elseif ($this->startsWith($path, $this->sensitivePaths)) {
+            } elseif ($this->matchesAny($e, $this->sensitivePaths)) {
                 $entryFlags[] = 'sensitive path';
             }
 
@@ -311,6 +384,8 @@ class HostLogAnalyzer {
             }
 
             if ($entryFlags) {
+                $ipFlaggedAny[$ip] = true;
+                if ($flaggedCapped) continue;
                 $reason = implode(', ', $entryFlags);
                 $threat = $this->classifyThreat($reason);
                 $flagged[] = [
@@ -318,6 +393,7 @@ class HostLogAnalyzer {
                     'ip'        => $ip,
                     'method'    => $method,
                     'path'      => $e['path'],
+                    'status'    => $e['status'],
                     'ua'        => $e['ua'],
                     'reasons'   => $entryFlags,
                     'threat'    => $threat,
@@ -362,14 +438,15 @@ class HostLogAnalyzer {
             }
         }
 
-        // Persistent IP alerts
+        // Persistent IP alerts — only for IPs that also sent flagged requests.
+        // Returning visitors and search engines are normal and are not alerted.
         $persistDays = $t['persistent_ip_days'];
         foreach ($ipDaily as $ip => $days) {
-            if (isset($adminIps[$ip])) continue;
+            if (isset($adminIps[$ip]) || !isset($ipFlaggedAny[$ip])) continue;
             if (count($days) >= $persistDays) {
                 $dayList = array_keys($days);
                 sort($dayList);
-                $reason = "active across " . count($days) . " days ({$dayList[0]} → {$dayList[count($dayList)-1]})";
+                $reason = "flagged requests while active across " . count($days) . " days ({$dayList[0]} → {$dayList[count($dayList)-1]})";
                 $alerts[] = ['ip' => $ip, 'when' => "{$dayList[0]} → {$dayList[count($dayList)-1]}",
                              'count' => $ipTotal[$ip], 'reason' => $reason,
                              'threat' => 'Persistent threat', 'severity' => 'MEDIUM'];
@@ -381,6 +458,8 @@ class HostLogAnalyzer {
             foreach ($hours as $hour => $count) {
                 if ($count >= $t['login_posts_per_hour']) {
                     $reason = "{$count} login POSTs in one hour";
+                    $ok     = $ipLoginOkHour[$ip][$hour] ?? 0;
+                    if ($ok > 0) $reason .= ", then {$ok} redirect(s) — possible successful login, check this account";
                     $threat = $this->classifyThreat($reason);
                     $alerts[] = ['ip' => $ip, 'when' => $hour, 'count' => $count,
                                  'reason' => $reason, 'threat' => $threat, 'severity' => 'HIGH'];
@@ -443,6 +522,7 @@ class HostLogAnalyzer {
             'ip_daily_counts'   => $ipDailyCounts,
             'hosting_ips'       => array_keys($hostingIps),
             'admin_ips'         => array_keys($adminIps),
+            'flagged_ips'       => array_keys($ipFlaggedAny),
             'custom_counts'     => $customCounts,
             'cf_min'            => $cfMin,
             'cf_max'            => $cfMax,

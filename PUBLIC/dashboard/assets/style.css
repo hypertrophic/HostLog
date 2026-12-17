@@ -1,3 +1,12 @@
+/* Fonts are bundled locally (SIL OFL 1.1, see fonts/LICENSE-*.txt) so the dashboard makes no third-party requests. */
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 700; font-display: swap; src: url('fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/syne-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/syne-latin-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 700; font-display: swap; src: url('fonts/syne-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 800; font-display: swap; src: url('fonts/syne-latin-800-normal.woff2') format('woff2'); }
+
 /* ============================================================
    HOSTLOG DASHBOARD — stylesheet
    Fonts: JetBrains Mono (code) + Syne (headings/UI)
@@ -281,7 +290,8 @@ body {
 }
 .theme-toggle:hover { background: rgba(255,255,255,0.1); color: #fff; }
 
-.btn-logout { font-size: 0.78em; color: rgba(226,230,238,0.5); text-decoration: none; font-weight: 600; transition: color var(--trans); }
+.logout-form { margin: 0; }
+.btn-logout { font-size: 0.78em; color: rgba(226,230,238,0.5); text-decoration: none; font-weight: 600; transition: color var(--trans); background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
 .btn-logout:hover { color: var(--danger); }
 
 .main-content {
@@ -513,6 +523,18 @@ body {
 .field-wrap input[type="password"] { font-family: var(--font-mono); letter-spacing: 0.1em; }
 .field-wrap select[multiple] { height: 100px; }
 
+.range-form { margin-left: auto; }
+.range-select {
+    background:    var(--bg-3);
+    border:        1px solid var(--border);
+    border-radius: var(--radius);
+    padding:       6px 10px;
+    color:         var(--text);
+    font-family:   var(--font-mono);
+    font-size:     0.78em;
+}
+.field-hint code { font-family: var(--font-mono); font-size: 0.95em; }
+
 .field-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
 .field-row .field-wrap { flex: 1; min-width: 140px; }
 .flex-1    { flex: 1; }
@@ -586,3 +608,32 @@ body {
     .main-content { margin-left: 0; padding: 16px; }
     .stat-grid    { grid-template-columns: 1fr 1fr; }
 }
+
+/* 3.2 — spacing for stacked fields and hints inside cards */
+.card-body .field-wrap + .field-wrap { margin-top: 12px; }
+.card-body .field-hint + .btn { margin-top: 4px; }
+
+/* 3.2 — first-run setup and setup check */
+.setup-box      { text-align: left; }
+.setup-title    { font-weight: 700; margin-bottom: 8px; }
+.setup-text     { font-size: 0.85em; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5; }
+.setup-form .field-wrap + .field-wrap { margin-top: 10px; }
+.setup-form .btn { margin-top: 14px; }
+.setup-steps    { font-size: 0.85em; line-height: 1.6; padding-left: 20px; margin: 8px 0; }
+.setup-steps code, .check-detail code { font-family: var(--font-mono); font-size: 0.92em; }
+.setup-line     { width: 100%; resize: none; background: var(--bg-3); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; font-size: 0.78em; word-break: break-all; }
+.check-list     { list-style: none; margin: 0; padding: 0; }
+.check-item     { display: flex; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--border); }
+.check-item:first-child { border-top: 0; }
+.check-icon     { width: 20px; flex-shrink: 0; font-weight: 800; }
+.check-ok   .check-icon { color: var(--success, #3ddc97); }
+.check-warn .check-icon { color: var(--warn); }
+.check-fail .check-icon { color: var(--danger); }
+.check-title    { font-weight: 600; font-size: 0.9em; }
+.check-detail   { font-size: 0.8em; color: var(--text-muted); margin-top: 4px; white-space: pre-line; word-break: break-word; line-height: 1.5; }
+.setup-alert    { border-left: 3px solid var(--danger); }
+.nav-link-inline { margin-left: 8px; color: var(--accent); font-weight: 600; text-decoration: none; font-size: 0.9em; }
+#totpBox { margin-top: 16px; }
+#totpBox .field-wrap + .field-row { margin-top: 12px; }
+.field-wrap input.mono, .field-wrap textarea.mono { font-family: var(--font-mono); letter-spacing: 0.04em; }
+.field-row .field-btn { flex: 0 0 auto; min-width: 0; }

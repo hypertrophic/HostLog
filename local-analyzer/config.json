@@ -3,10 +3,10 @@
 
     "domains": {
         "example.com": {
-            "folder": "Main"
+            "folder": "example.com"
         },
-        "sub.example.com": {
-            "folder": "Sub",
+        "shop.example.com": {
+            "folder": "shop.example.com",
             "thresholds": {
                 "requests_per_hour": 1000,
                 "requests_per_day": 8000
@@ -63,7 +63,8 @@
 
     "user_enumeration_paths": [
         "/wp-json/wp/v2/users",
-        "/?author="
+        "/?author=",
+        "/?rest_route=/wp/v2/users"
     ],
 
     "shell_probe_paths": [

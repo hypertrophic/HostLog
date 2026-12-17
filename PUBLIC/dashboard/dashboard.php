@@ -3,75 +3,45 @@
 //  DASHBOARD.PHP — HostLog Main Dashboard
 // ============================================================
 
-require_once '/home/your-username/hostlog-config/config.php';
-require_once '/home/your-username/hostlog-config/analyzer.php';
-
-session_name(SESSION_NAME);
-session_start();
+require_once __DIR__ . '/bootstrap.php';
 
 // Auth guard
-if (empty($_SESSION['authenticated']) || empty($_SESSION['last_activity'])
-    || (time() - $_SESSION['last_activity']) > SESSION_TIMEOUT) {
-    session_destroy();
+if (!hostlog_is_authenticated()) {
+    hostlog_end_session();
     header('Location: index.php');
     exit;
 }
 $_SESSION['last_activity'] = time();
 
-// Logout
-if (isset($_GET['logout'])) {
-    session_destroy();
+// Logout (POST with CSRF token, so other sites cannot log you out)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'logout') {
+    if (hostlog_csrf_valid($_POST['csrf_token'] ?? '')) hostlog_end_session();
     header('Location: index.php');
     exit;
 }
 
-// CSRF token
-if (empty($_SESSION['csrf_token'])) {
-    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-}
-$csrf = $_SESSION['csrf_token'];
+$csrf = hostlog_csrf_token();
 
-// ─── LOAD WHITELIST ─────────────────────────────────────────
+// ─── DATE RANGE ─────────────────────────────────────────────
+// Analysing every log on every page load gets slow on busy sites,
+// so the dashboard looks at the last few days unless asked for more.
 
-$wlPath = __DIR__ . '/whitelist.json';
-$runtimeWhitelist = file_exists($wlPath)
-    ? json_decode(file_get_contents($wlPath), true)
-    : ['ips' => [], 'paths' => [], 'user_agents' => []];
-
-$runtimeWhitelist = is_array($runtimeWhitelist) ? $runtimeWhitelist : [];
-$runtimeWhitelist += ['ips' => [], 'paths' => [], 'user_agents' => []];
-$effectiveWhitelist = [
-    'ips'          => array_merge($whitelist['ips'],         $runtimeWhitelist['ips']),
-    'paths'        => array_merge($whitelist['paths'],       $runtimeWhitelist['paths']),
-    'user_agents'  => array_merge($whitelist['user_agents'], $runtimeWhitelist['user_agents']),
-];
+$rangeOptions = [1 => 'Last 24 hours', 7 => 'Last 7 days', 30 => 'Last 30 days', 90 => 'Last 90 days', 0 => 'All logs'];
+$days = isset($_GET['days']) ? (int)$_GET['days'] : (int)DEFAULT_ANALYSIS_DAYS;
+if (!array_key_exists($days, $rangeOptions)) $days = 7;
+$dateFrom = $days > 0 ? date('Y-m-d', strtotime('-' . ($days - 1) . ' days')) : null;
 
 // ─── RUN ANALYSIS ───────────────────────────────────────────
 
-$analyzerConfig = [
-    'thresholds'               => $thresholds,
-    'whitelist'                => $effectiveWhitelist,
-    'login_paths'              => $login_paths,
-    'wordpress_internal_paths' => $wordpress_internal_paths,
-    'sensitive_paths'          => $sensitive_paths,
-    'shell_probe_paths'        => $shell_probe_paths,
-    'exposure_paths'           => $exposure_paths,
-    'xmlrpc_paths'             => $xmlrpc_paths,
-    'user_enum_paths'          => $user_enum_paths,
-    'allowed_methods'          => $allowed_methods,
-    'suspicious_user_agents'   => $suspicious_user_agents,
-    'known_good_bots'          => $known_good_bots,
-    'hosting_ipv6_prefixes'    => $hosting_ipv6_prefixes,
-];
-
-$analyzer    = new HostLogAnalyzer($analyzerConfig);
+$effectiveWhitelist = hostlog_effective_whitelist();
+$analyzer    = new HostLogAnalyzer(hostlog_analyzer_config());
 $allResults  = [];
 $totalAlerts = 0;
 
 foreach ($host_map as $domain => $folder) {
     $folderPath = LOG_BASE_PATH . '/' . $folder;
     $dt         = $domain_thresholds[$domain] ?? [];
-    $entries    = $analyzer->loadLogs($folderPath);
+    $entries    = $analyzer->loadLogs($folderPath, $dateFrom);
     $res        = $analyzer->analyze($entries, $domain, $dt);
     $allResults[$domain] = $res;
     $totalAlerts += count($res['alerts']);
@@ -108,18 +78,22 @@ foreach ($allResults as $domain => $res) {
 }
 usort($allFlagged, fn($a, $b) => strcmp($b['timestamp'], $a['timestamp']));
 
-// Blocked IPs from .htaccess
-function getBlockedIPs(): array {
-    if (!file_exists(HTACCESS_PATH)) return [];
-    $content = file_get_contents(HTACCESS_PATH);
-    preg_match_all('/# HostLog block\nDeny from ([\d\.a-fA-F:]+)/m', $content, $m);
-    return $m[1] ?? [];
-}
-$blockedIPs = getBlockedIPs();
+// Setup check
+$setupChecks = hostlog_setup_checks();
+$setupFails  = count(array_filter($setupChecks, fn($c) => $c['status'] === 'fail'));
+
+// Blocked IPs (enforced by the logger) and old .htaccess rules from 3.1 or earlier
+$blocklist   = hostlog_blocklist();
+$legacyIPs   = hostlog_legacy_blocked();
+$blockedIPs  = array_values(array_unique(array_merge(array_keys($blocklist), $legacyIPs)));
 
 // Helpers
 function severityClass(string $s): string {
     return match($s) { 'HIGH' => 'sev-high', 'MEDIUM' => 'sev-medium', default => 'sev-low' };
+}
+function blockExpiry(array $blocklist, string $ip): string {
+    if (!isset($blocklist[$ip])) return 'Old .htaccess rule';
+    return $blocklist[$ip]['until'] === 0 ? 'Never' : date('Y-m-d H:i', $blocklist[$ip]['until']);
 }
 function domainOptions(array $host_map): string {
     $out = '';
@@ -136,8 +110,7 @@ function domainOptions(array $host_map): string {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HostLog Dashboard</title>
     <link rel="stylesheet" href="assets/style.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <meta name="csrf-token" content="<?= htmlspecialchars($csrf, ENT_QUOTES) ?>">
 </head>
 <body class="dashboard-page">
 
@@ -147,12 +120,18 @@ function domainOptions(array $host_map): string {
         <span class="logo-icon">⬡</span>
         <div>
             <span class="logo-text">HostLog</span>
-            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.1.0</div>
+            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.2.0</div>
         </div>
     </div>
     <nav class="sidebar-nav">
         <a href="#overview"   class="nav-item active" data-section="overview">
             <span class="nav-icon">◈</span> Overview
+        </a>
+        <a href="#setup"      class="nav-item" data-section="setup">
+            <span class="nav-icon">✓</span> Setup check
+            <?php if ($setupFails > 0): ?>
+            <span class="nav-badge"><?= $setupFails ?></span>
+            <?php endif; ?>
         </a>
         <a href="#alerts"     class="nav-item" data-section="alerts">
             <span class="nav-icon">◉</span> Alerts
@@ -189,7 +168,11 @@ function domainOptions(array $host_map): string {
         <button class="theme-toggle" id="themeToggle" title="Toggle theme">
             <span class="theme-icon">◑</span>
         </button>
-        <a href="?logout=1" class="btn-logout" onclick="return confirm('Log out?')">Logout</a>
+        <form method="POST" action="dashboard.php" class="logout-form" data-confirm="Log out?">
+            <input type="hidden" name="action" value="logout">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf, ENT_QUOTES) ?>">
+            <button type="submit" class="btn-logout">Logout</button>
+        </form>
     </div>
 </aside>
 
@@ -204,7 +187,24 @@ function domainOptions(array $host_map): string {
         <div class="section-header">
             <h1>Overview</h1>
             <span class="section-sub">Last analysis — <?= date('Y-m-d H:i') ?></span>
+            <form method="GET" class="range-form">
+                <select name="days" class="range-select" aria-label="Analysis period">
+                    <?php foreach ($rangeOptions as $value => $label): ?>
+                    <option value="<?= $value ?>" <?= $value === $days ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </form>
         </div>
+
+        <?php if ($setupFails > 0): ?>
+        <div class="card setup-alert">
+            <div class="card-body">
+                <strong><?= $setupFails ?> setup problem(s) need attention.</strong>
+                <span class="text-muted small">HostLog may not be logging or protecting your site yet.</span>
+                <a href="#setup" class="nav-link-inline" data-goto="setup">Open Setup check →</a>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <div class="stat-grid">
             <?php
@@ -264,12 +264,58 @@ function domainOptions(array $host_map): string {
                     <td><?= $med  > 0 ? "<span style='color:var(--warn);font-weight:700;'>{$med}</span>"   : '<span style="color:var(--text-muted);">0</span>' ?></td>
                     <td><?= $low  > 0 ? "<span style='color:var(--info);font-weight:700;'>{$low}</span>"   : '<span style="color:var(--text-muted);">0</span>' ?></td>
                     <td><?= count($res['flagged']) ?></td>
-                    <td><span class="mono text-muted"><?= $period ?></span></td>
+                    <td><span class="mono text-muted"><?= htmlspecialchars($period) ?></span></td>
                 </tr>
                 <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
+    </section>
+
+    <!-- ── SETUP CHECK ───────────────────────────────────── -->
+    <section class="section" id="setup">
+        <div class="section-header">
+            <h1>Setup check</h1>
+        </div>
+        <div class="card">
+            <ul class="check-list">
+                <?php foreach ($setupChecks as $c): ?>
+                <li class="check-item check-<?= $c['status'] ?>">
+                    <span class="check-icon"><?= ['ok' => '✓', 'warn' => '!', 'fail' => '✕'][$c['status']] ?></span>
+                    <div>
+                        <div class="check-title"><?= htmlspecialchars($c['title']) ?></div>
+                        <?php if ($c['detail'] !== ''): ?><div class="check-detail mono"><?= htmlspecialchars($c['detail']) ?></div><?php endif; ?>
+                    </div>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+
+        <?php if (!hostlog_totp_enabled()): ?>
+        <div class="card">
+            <div class="card-header">Turn on two-factor login</div>
+            <div class="card-body">
+                <ol class="setup-steps">
+                    <li>Click <strong>Create code</strong>, then add it to an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…) by choosing "enter a setup key" and typing the key shown.</li>
+                    <li>Type the 6-digit code the app shows and click <strong>Test</strong>.</li>
+                    <li>Only when the test passes: paste the config line over the <code>TOTP_SECRET</code> line in <code>hostlog-config/config.php</code>.</li>
+                </ol>
+                <button class="btn btn-primary" data-action="totp-new">Create code</button>
+                <div id="totpBox" hidden>
+                    <div class="field-wrap"><label>Setup key</label><input type="text" id="totpSecret" class="mono" readonly></div>
+                    <div class="field-row">
+                        <div class="field-wrap flex-1"><label>Code from your app</label><input type="text" id="totpCode" class="mono" inputmode="numeric" maxlength="7" placeholder="123456"></div>
+                        <div class="field-wrap field-btn"><label>&nbsp;</label><button class="btn btn-outline" data-action="totp-test">Test</button></div>
+                    </div>
+                    <div id="totpLineWrap" hidden>
+                        <label class="small text-muted">Config line</label>
+                        <textarea id="totpLine" class="setup-line mono" readonly rows="2"></textarea>
+                    </div>
+                    <p class="field-hint">Lost your phone? Set <code>TOTP_SECRET</code> back to <code>''</code> in config.php to turn two-factor off.</p>
+                </div>
+            </div>
+        </div>
+        <?php endif; ?>
     </section>
 
     <!-- ── ALERTS ────────────────────────────────────────── -->
@@ -307,7 +353,9 @@ function domainOptions(array $host_map): string {
                     <td class="text-muted small"><?= htmlspecialchars($alert['reason']) ?></td>
                     <td>
                         <?php if (filter_var($alert['ip'], FILTER_VALIDATE_IP)): ?>
-                        <button class="btn btn-sm btn-danger" onclick="blockIP('<?= htmlspecialchars($alert['ip']) ?>')">Block</button>
+                        <?php if (filter_var($alert['ip'], FILTER_VALIDATE_IP)): ?>
+                        <button class="btn btn-sm btn-danger" data-action="block" data-ip="<?= htmlspecialchars($alert['ip'], ENT_QUOTES) ?>">Block</button>
+                        <?php endif; ?>
                         <?php endif; ?>
                     </td>
                 </tr>
@@ -335,6 +383,7 @@ function domainOptions(array $host_map): string {
                         <th>IP</th>
                         <th>Method</th>
                         <th>Path</th>
+                        <th>Status</th>
                         <th>Threat</th>
                         <th>Severity</th>
                         <th>Action</th>
@@ -346,16 +395,17 @@ function domainOptions(array $host_map): string {
                     <td><span class="mono text-muted"><?= htmlspecialchars($f['timestamp']) ?></span></td>
                     <td><span class="mono"><?= htmlspecialchars($f['ip']) ?></span></td>
                     <td><span class="badge badge-method"><?= htmlspecialchars($f['method']) ?></span></td>
-                    <td><span class="mono small"><?= htmlspecialchars(substr($f['path'], 0, 60)) ?></span></td>
+                    <td><span class="mono small" title="<?= htmlspecialchars($f['path'], ENT_QUOTES) ?>"><?= htmlspecialchars(mb_strimwidth($f['path'], 0, 60, '…')) ?></span></td>
+                    <td><span class="mono small text-muted"><?= htmlspecialchars($f['status'] ?? '-') ?></span></td>
                     <td><?= htmlspecialchars($f['threat']) ?></td>
                     <td><span class="badge <?= severityClass($f['severity']) ?>"><?= $f['severity'] ?></span></td>
                     <td>
-                        <button class="btn btn-sm btn-danger" onclick="blockIP('<?= htmlspecialchars($f['ip']) ?>')">Block</button>
+                        <button class="btn btn-sm btn-danger" data-action="block" data-ip="<?= htmlspecialchars($f['ip'], ENT_QUOTES) ?>">Block</button>
                     </td>
                 </tr>
                 <?php endforeach; ?>
                 <?php if (count($allFlagged) > 200): ?>
-                <tr><td colspan="7" class="text-muted small text-center"><?= count($allFlagged) - 200 ?> additional entries not shown</td></tr>
+                <tr><td colspan="8" class="text-muted small text-center"><?= count($allFlagged) - 200 ?> additional entries not shown</td></tr>
                 <?php endif; ?>
                 </tbody>
             </table>
@@ -406,11 +456,11 @@ function domainOptions(array $host_map): string {
                     </td>
                     <td class="action-cell">
                         <?php if ($isBlocked): ?>
-                        <button class="btn btn-sm btn-outline" onclick="unblockIP('<?= htmlspecialchars($ip) ?>')">Unblock</button>
+                        <button class="btn btn-sm btn-outline" data-action="unblock" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Unblock</button>
                         <?php else: ?>
-                        <button class="btn btn-sm btn-danger" onclick="blockIP('<?= htmlspecialchars($ip) ?>')">Block</button>
+                        <button class="btn btn-sm btn-danger" data-action="block" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Block</button>
                         <?php endif; ?>
-                        <button class="btn btn-sm btn-outline" onclick="whitelistIP('<?= htmlspecialchars($ip) ?>')">Whitelist</button>
+                        <button class="btn btn-sm btn-outline" data-action="whitelist-ip" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Whitelist</button>
                     </td>
                 </tr>
                 <?php endforeach; ?>
@@ -434,7 +484,18 @@ function domainOptions(array $host_map): string {
                         <label>IP Address</label>
                         <input type="text" id="manualBlockIP" placeholder="e.g. 192.168.1.1" class="mono">
                     </div>
-                    <button class="btn btn-danger" onclick="blockIP(document.getElementById('manualBlockIP').value)">
+                    <div class="field-wrap">
+                        <label for="blockDuration">Block for</label>
+                        <select id="blockDuration">
+                            <option value="3600">1 hour</option>
+                            <option value="86400" selected>24 hours</option>
+                            <option value="604800">7 days</option>
+                            <option value="2592000">30 days</option>
+                            <option value="0">Permanently</option>
+                        </select>
+                    </div>
+                    <p class="field-hint">Blocks are enforced by the HostLog logger using the real visitor IP, so they work behind Cloudflare. They apply to requests that run PHP; static files such as images are still served. Prefer timed blocks: mobile and home internet IPs are often shared by many people and change owners.</p>
+                    <button class="btn btn-danger" data-action="block-manual">
                         Block IP
                     </button>
                 </div>
@@ -444,8 +505,8 @@ function domainOptions(array $host_map): string {
             <div class="card">
                 <div class="card-header">Bulk Actions</div>
                 <div class="card-body">
-                    <p class="text-muted small">Remove all HostLog-managed block rules from .htaccess.</p>
-                    <button class="btn btn-outline btn-danger-outline" onclick="unblockAll()">
+                    <p class="text-muted small">Remove every HostLog block, including old rules left in .htaccess by version 3.1 or earlier.</p>
+                    <button class="btn btn-outline btn-danger-outline" data-action="unblock-all">
                         Unblock All IPs
                     </button>
                 </div>
@@ -460,13 +521,14 @@ function domainOptions(array $host_map): string {
             </div>
             <div id="blockedList">
             <table class="data-table">
-                <thead><tr><th>IP Address</th><th>Action</th></tr></thead>
+                <thead><tr><th>IP Address</th><th>Expires</th><th>Action</th></tr></thead>
                 <tbody id="blockedTableBody">
-                <?php if (empty($blockedIPs)): ?><tr><td colspan="2" class="empty-state">No IPs currently blocked.</td></tr><?php endif; ?>
+                <?php if (empty($blockedIPs)): ?><tr><td colspan="3" class="empty-state">No IPs currently blocked.</td></tr><?php endif; ?>
                 <?php foreach ($blockedIPs as $ip): ?>
                 <tr data-blocked-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">
                     <td><span class="mono"><?= htmlspecialchars($ip) ?></span></td>
-                    <td><button class="btn btn-sm btn-outline" onclick="unblockIP('<?= htmlspecialchars($ip) ?>')">Unblock</button></td>
+                    <td><span class="mono small text-muted"><?= htmlspecialchars(blockExpiry($blocklist, $ip)) ?></span></td>
+                    <td><button class="btn btn-sm btn-outline" data-action="unblock" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Unblock</button></td>
                 </tr>
                 <?php endforeach; ?>
                 </tbody>
@@ -499,7 +561,7 @@ function domainOptions(array $host_map): string {
                     </div>
                     <div class="field-wrap field-btn">
                         <label>&nbsp;</label>
-                        <button class="btn btn-primary" onclick="addWhitelist()">Add</button>
+                        <button class="btn btn-primary" data-action="whitelist-add">Add</button>
                     </div>
                 </div>
                 <p class="field-hint">Whitelist your own IP before running security scans to avoid false positives.</p>
@@ -555,8 +617,8 @@ function domainOptions(array $host_map): string {
                     </div>
                 </div>
                 <div class="btn-group">
-                    <button class="btn btn-primary" onclick="downloadLogs(false)">Download Raw</button>
-                    <button class="btn btn-outline" onclick="downloadLogs(true)">Download Filtered</button>
+                    <button class="btn btn-primary" data-action="download-raw">Download Raw</button>
+                    <button class="btn btn-outline" data-action="download-filtered">Download Filtered</button>
                 </div>
                 <p class="field-hint warn-hint">⚠ Filtered download removes noisy entries. Legitimate requests may be excluded if incorrectly flagged.</p>
             </div>
@@ -575,7 +637,7 @@ function domainOptions(array $host_map): string {
                     </div>
                     <div class="field-wrap">
                         <label>Range</label>
-                        <select id="delRange" onchange="toggleSpecificDay()">
+                        <select id="delRange">
                             <option value="30">Older than 30 days</option>
                             <option value="60">Older than 60 days</option>
                             <option value="90">Older than 90 days</option>
@@ -587,7 +649,7 @@ function domainOptions(array $host_map): string {
                         <input type="date" id="specificDay" value="<?= date('Y-m-d') ?>">
                     </div>
                 </div>
-                <button class="btn btn-danger" onclick="deleteLogs()">Delete Selected Logs</button>
+                <button class="btn btn-danger" data-action="delete-logs">Delete Selected Logs</button>
             </div>
         </div>
     </section>
@@ -616,7 +678,7 @@ function domainOptions(array $host_map): string {
                         <input type="date" id="cfTo" value="<?= date('Y-m-d') ?>">
                     </div>
                 </div>
-                <button class="btn btn-primary" onclick="exportCustom()">Export CSV</button>
+                <button class="btn btn-primary" data-action="export-custom">Export CSV</button>
             </div>
         </div>
 
@@ -648,9 +710,6 @@ function domainOptions(array $host_map): string {
 
 </main>
 
-<script>
-    const CSRF = <?= json_encode($csrf) ?>;
-</script>
 <script src="assets/app.js"></script>
 </body>
 </html>

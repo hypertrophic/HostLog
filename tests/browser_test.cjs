@@ -10,20 +10,18 @@ const root = path.resolve(__dirname, '..');
 
 (async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hostlog-browser-'));
-    const web = path.join(temp, 'dashboard'), priv = path.join(temp, 'private');
+    const web = path.join(temp, 'dashboard'), priv = path.join(temp, 'hostlog-config');
     fs.cpSync(path.join(root, 'PUBLIC/dashboard'), web, {recursive: true});
     fs.cpSync(path.join(root, 'PRIVATE/hostlog-config'), priv, {recursive: true});
     fs.mkdirSync(path.join(temp, 'logs/Main'), {recursive:true});
     const hash = execFileSync('php', ['-r', "echo password_hash('testpassword', PASSWORD_BCRYPT);"]).toString();
     let config = fs.readFileSync(path.join(priv,'config.php'), 'utf8');
     config = config.replace('$2y$12$REPLACE_THIS_WITH_YOUR_ACTUAL_HASH', hash)
-        .replace('/home/your-username/logs', path.join(temp,'logs'))
-        .replace('/home/your-username/public_html/.htaccess', path.join(temp,'site.htaccess'));
+        .replace("dirname(__DIR__) . '/logs'", `'${path.join(temp,'logs')}'`)
+        .replace("$host_map = [];", "$host_map = ['example.com' => 'Main'];")
+        .replace("define('HTACCESS_PATH',      '');", `define('HTACCESS_PATH',      '${path.join(temp,'site.htaccess')}');`);
     fs.writeFileSync(path.join(priv, 'config.php'), config);
-    for (const name of ['index.php','dashboard.php','actions.php']) {
-        const p = path.join(web,name);
-        fs.writeFileSync(p, fs.readFileSync(p,'utf8').replaceAll('/home/your-username/hostlog-config/', priv+'/'));
-    }
+
     const sock = net.createServer();
     await new Promise(resolve => sock.listen(0, '127.0.0.1', resolve));
     const port = sock.address().port;
@@ -36,7 +34,8 @@ const root = path.resolve(__dirname, '..');
             catch(e) { if(i===99) throw e; await new Promise(r=>setTimeout(r,50)); }
         }
         browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium',args:['--no-sandbox']});
-        const page = await browser.newPage();
+        // Test helpers inject scripts, so this context bypasses CSP; a strict context checks CSP below.
+        const page = await (await browser.newContext({bypassCSP:true})).newPage();
         const errors=[]; page.on('pageerror',e=>errors.push(e.message));
         let confirmations=[];
         page.on('dialog', async dialog => { confirmations.push(dialog.message()); await dialog.accept(); });
@@ -45,6 +44,7 @@ const root = path.resolve(__dirname, '..');
         await Promise.all([page.waitForURL('**/dashboard.php'),page.click('.login-form button[type=submit]')]);
         await page.click('[data-section=blocking]');
         await page.fill('#manualBlockIP','198.51.100.3');
+        await page.selectOption('#blockDuration','86400');
         await page.click('button:has-text("Block IP")');
         await page.waitForSelector('[data-blocked-ip="198.51.100.3"]');
         assert.equal(await page.textContent('#blockedCount'),'1');
@@ -64,8 +64,26 @@ const root = path.resolve(__dirname, '..');
         await page.selectOption('#delDomains',['example.com']);
         await page.click('button:has-text("Delete Selected Logs")');
         assert(confirmations.some(x=>x.includes('logs older than 30 days')));
+        assert(confirmations.some(x=>x.includes('for 24 hours')));
         assert.deepEqual(errors,[]);
-        console.log('Browser checks passed: login, initial empty block list, block/unblock, whitelist rendering/removal, deletion confirmation.');
+        const strict = await (await browser.newContext()).newPage();
+        const csp=[];
+        strict.on('console', m => { if (/Content Security Policy/i.test(m.text())) csp.push(m.text()); });
+        strict.on('pageerror', e => csp.push(e.message));
+        strict.on('dialog', d => d.accept());
+        await strict.goto(`http://127.0.0.1:${port}/`);
+        await strict.fill('[name=password]', 'testpassword');
+        await Promise.all([strict.waitForURL('**/dashboard.php'), strict.click('.login-form button[type=submit]')]);
+        await strict.click('[data-section=blocking]');
+        await strict.fill('#manualBlockIP','198.51.100.9');
+        await strict.click('button:has-text("Block IP")');
+        await strict.waitForSelector('[data-blocked-ip="198.51.100.9"]');
+        await strict.click('[data-section=overview]');
+        await strict.selectOption('.range-select','30');
+        await strict.waitForURL(/dashboard\.php\?days=30/);
+        assert.deepEqual(csp,[], 'no CSP violations or errors under the real policy');
+        await Promise.all([strict.waitForURL('**/index.php'), strict.click('.btn-logout')]);
+        console.log('Browser checks passed: login, timed block/unblock, whitelist rendering/removal, deletion confirmation, no CSP violations, logout.');
     } finally {
         if(browser) await browser.close();
         server.kill();
