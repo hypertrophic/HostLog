@@ -1,7 +1,6 @@
 import importlib.util
 import concurrent.futures
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -142,6 +141,19 @@ class LoggerTests(unittest.TestCase):
         out, _ = self.run_site('<?php // nothing here')
         self.assertIn('SITE OK', out)
 
+
+    def test_ipv6_block_applies_to_whole_64(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            shutil.copy(ROOT/'PRIVATE/hostinger-logger/logger.php', base/'logger.php')
+            (base/'config.php').write_text("<?php define('LOG_BASE_PATH', __DIR__.'/logs'); $host_map=['example.com'=>'Main']; $ignore_ips=[]; $custom_field=null; $trusted_proxies=[];")
+            (base/'logs').mkdir()
+            (base/'logs'/'blocklist.json').write_text(json.dumps({'2001:db8:1:2::/64': {'until': 0}}))
+            php = r'''$_SERVER=['REMOTE_ADDR'=>$argv[2],'HTTP_HOST'=>'example.com','REQUEST_METHOD'=>'GET','REQUEST_URI'=>'/','HTTP_USER_AGENT'=>'t']; include $argv[1]; echo "SITE RAN";'''
+            run = lambda ip: subprocess.run(['php','-r',php,str(base/'logger.php'),ip], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(run('2001:db8:1:2:ffff::9').strip(), 'Forbidden')
+            self.assertIn('SITE RAN', run('2001:db8:1:3::9'))
+
     def test_blocklist_uses_real_ip_behind_proxy_and_expires(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
@@ -270,6 +282,23 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(res['ok']); self.assertRegex(res['secret'], r'^[A-Z2-7]{32}$')
         code = subprocess.run(['php', '-r', f"define('LOG_BASE_PATH','/tmp'); require '{ROOT}/PRIVATE/hostlog-config/lib.php'; echo hostlog_totp_code('{res['secret']}', intdiv(time(), 30));"], capture_output=True, text=True, check=True).stdout
         self.assertTrue(action('totp_test', secret=res['secret'], code=code)['ok'])
+
+
+    def test_ipv6_rotation_inside_a_64_cannot_dodge_lockout(self):
+        for i in range(5):
+            _, attacker = self.client(f'2001:db8:aa:bb::{i + 1}')
+            attacker('index.php', {'password': 'wrong'})
+        _, other = self.client('2001:db8:aa:bb::99')
+        self.assertIn('Too many failed attempts', other('index.php', {'password': 'testpassword'}))
+        _, _, html, _, _ = self.login('2001:db8:cc:dd::1')   # a different network is unaffected
+        self.assertIn('Overview', html)
+
+    def test_ipv6_block_covers_the_64_and_refuses_own_network(self):
+        _, _, _, _, action = self.login('2001:db8:ee:ff::1')
+        self.assertFalse(action('block_ip', ip='2001:db8:ee:ff::abcd', duration='3600')['ok'])
+        res = action('block_ip', ip='2001:db8:1:2::5', duration='3600')
+        self.assertTrue(res['ok']); self.assertEqual(res['key'], '2001:db8:1:2::/64')
+        self.assertTrue(action('unblock_ip', ip='2001:db8:1:2::/64')['ok'])
 
     def test_lockout_is_per_ip_so_attacker_cannot_lock_out_owner(self):
         _, attacker = self.client('203.0.113.66')
@@ -443,6 +472,15 @@ class DetectionTests(unittest.TestCase):
             lines.append(full(day=d, ip='203.0.113.50', path='/.env'))
         _, res = self.flagged_paths(lines)
         self.assertEqual([x['ip'] for x in res.alerts if x['threat'] == 'Persistent threat'], ['203.0.113.50'])
+
+
+    def test_hosting_network_ips_are_still_checked_for_attacks(self):
+        # 2a02:4780::/32 is Hostinger's range: kept out of volume stats, but probes are still flagged.
+        lines = [full(ip='2a02:4780:1::5', path='/wp-content/uploads/shell.php')]
+        lines += [full(time_=f'10:00:{i:02d}', ip='2a02:4780:1::6', path='/wp-cron.php') for i in range(50)]
+        flagged, res = self.flagged_paths(lines)
+        self.assertEqual(flagged, {'/wp-content/uploads/shell.php': 'Shell / backdoor probe'})
+        self.assertNotIn('2a02:4780:1::6', res.ip_total)
 
     def test_status_field_is_optional(self):
         self.assertIsNone(a.parse_line(full())['status'])

@@ -9,12 +9,11 @@
 
 import re
 import json
-import glob
 from urllib.parse import unquote
 from pathlib import Path
 import ipaddress
 from typing import List, Tuple, Dict, Set, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from collections import defaultdict
 
@@ -318,9 +317,12 @@ def analyze(entries, domain_name, domain_thresholds=None):
         entry_flags = []
         ip = e['ip']
 
-        if is_hosting_infrastructure(ip):
+        # Hosting-network IPs (e.g. the server calling itself) are left out of the
+        # volume statistics, but their requests are still checked for attacks:
+        # the same range also contains rented servers that attackers use.
+        infra = is_hosting_infrastructure(ip)
+        if infra:
             hosting_ips.add(ip)
-            continue
 
         if is_whitelisted(e):
             continue
@@ -333,11 +335,12 @@ def analyze(entries, domain_name, domain_thresholds=None):
         referer= e['referer'].lower()
         method = e['method']
 
-        ip_total[ip]        += 1
-        ip_hourly[ip][hour] += 1
-        ip_daily[ip].add(day)
-        ip_daily_counts[ip][day] += 1
         all_days.add(day)
+        if not infra:
+            ip_total[ip]        += 1
+            ip_hourly[ip][hour] += 1
+            ip_daily[ip].add(day)
+            ip_daily_counts[ip][day] += 1
 
         if ADMIN_PATH_PREFIX in path:
             ip_admin_hits[ip] += 1
@@ -345,8 +348,9 @@ def analyze(entries, domain_name, domain_thresholds=None):
             if any(kw in ua for kw in ADMIN_UA_KEYWORDS):
                 ip_admin_browser[ip] = True
 
-        minute_bucket_ips[minute].add(ip)
-        minute_bucket_count[minute][ip] += 1
+        if not infra:
+            minute_bucket_ips[minute].add(ip)
+            minute_bucket_count[minute][ip] += 1
 
         # WordPress answers a failed login with 200 and a successful one with a redirect.
         if method == 'POST' and matches_any(e, LOGIN_PATHS):

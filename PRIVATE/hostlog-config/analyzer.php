@@ -284,10 +284,11 @@ class HostLogAnalyzer {
             $totalCount++;
             $ip = $e['ip'];
 
-            if ($this->isHostingInfrastructure($ip)) {
-                $hostingIps[$ip] = true;
-                continue;
-            }
+            // Hosting-network IPs (e.g. the server calling itself) are left out of the
+            // volume statistics, but their requests are still checked for attacks:
+            // the same range also contains rented servers that attackers use.
+            $infra = $this->isHostingInfrastructure($ip);
+            if ($infra) $hostingIps[$ip] = true;
             if ($this->isWhitelisted($e)) continue;
 
             $hour   = $e['ts_hour'];
@@ -297,13 +298,15 @@ class HostLogAnalyzer {
             $ua     = strtolower($e['ua']);
             $method = $e['method'];
 
-            $ipTotal[$ip]                    = ($ipTotal[$ip] ?? 0) + 1;
-            $ipHourly[$ip][$hour]            = ($ipHourly[$ip][$hour] ?? 0) + 1;
-            $ipDaily[$ip][$day]              = true;
-            $ipDailyCounts[$ip][$day]        = ($ipDailyCounts[$ip][$day] ?? 0) + 1;
             $allDays[$day]                   = true;
-            $minuteIps[$minute][$ip]         = true;
-            $minuteCounts[$minute][$ip]      = ($minuteCounts[$minute][$ip] ?? 0) + 1;
+            if (!$infra) {
+                $ipTotal[$ip]                = ($ipTotal[$ip] ?? 0) + 1;
+                $ipHourly[$ip][$hour]        = ($ipHourly[$ip][$hour] ?? 0) + 1;
+                $ipDaily[$ip][$day]          = true;
+                $ipDailyCounts[$ip][$day]    = ($ipDailyCounts[$ip][$day] ?? 0) + 1;
+                $minuteIps[$minute][$ip]     = true;
+                $minuteCounts[$minute][$ip]  = ($minuteCounts[$minute][$ip] ?? 0) + 1;
+            }
 
             // Admin session tracking
             if (str_contains($path, '/wp-admin/')) {

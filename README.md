@@ -1,4 +1,4 @@
-# HostLog - v3.2.0
+# HostLog - v3.2.1
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/hypertrophic/HostLog)
 
 A logging, analysis, and threat detection system for PHP sites hosted on **Hostinger Web Hosting**. Built to fill the gap left by Hostinger's lack of accessible raw access logs.
@@ -256,7 +256,7 @@ A local Python script that reads your downloaded log files and generates a detai
 - Cross-day IP tracking — detects slow attacks that stay under hourly thresholds
 - Per-domain threshold overrides — set different limits for high-traffic or low-traffic domains
 - Admin session detection — automatically excludes your own `/wp-admin/` activity from alerts
-- Hosting infrastructure detection — auto-excludes server IPs by IPv6 prefix
+- Hosting infrastructure detection — server IPs (by IPv6 prefix) are left out of volume alerts, but their requests are still checked for attacks
 - Threat classification with severity levels (HIGH / MEDIUM / LOW)
 - Evasion-resistant path matching — paths are URL-decoded (repeatedly), lowercased, and cleaned of `//`, `./` and `../` before any rule runs, and rules match in sub-folders too, so `/%73hell.php`, `//xmlrpc.php` and `/blog/wp-login.php` are all caught
 - Successful-login hint — when a brute-force burst ends in a redirect (how WordPress answers a correct password), the alert says so
@@ -374,7 +374,7 @@ Add trusted IPs, paths, or user agents to `config.json` to exclude them from ana
 | `thresholds.xmlrpc_posts_per_session` | XML-RPC abuse threshold |
 | `thresholds.distributed_scan_min_ips` | Min IPs in same minute to trigger distributed scan alert |
 | `thresholds.distributed_scan_min_avg` | Min average requests per IP before distributed scan fires |
-| `hosting_ipv6_prefixes` | IPv6 prefixes (full CIDR) auto-classified as hosting infrastructure |
+| `hosting_ipv6_prefixes` | IPv6 prefixes (full CIDR) treated as hosting infrastructure: left out of request-volume alerts and rankings, but still checked for attacks such as shell probes |
 | `wordpress_internal_paths` | Paths silently ignored (wp-cron, admin-ajax, etc.) |
 | `sensitive_paths` | Paths that trigger reconnaissance alerts. All path lists match anywhere in the cleaned path at a folder boundary: `/config` matches `/config.php` and `/app/config/`, not `/configurator`. An entry containing `?` matches a query parameter (`/?author=`). |
 | `shell_probe_paths` | Known PHP shell filenames — trigger HIGH alerts |
@@ -406,6 +406,7 @@ A browser-based interface hosted on your server. Password protected. Runs the fu
 **IP management**
 - IP rankings by request count with inline bar chart
 - One-click block for 1 hour, 24 hours, 7 days, 30 days or permanently — stored in `blocklist.json` and enforced by the logger with the real visitor IP, so it works behind Cloudflare
+- IPv6 addresses are blocked per /64 network, because one IPv6 connection can switch between billions of addresses in its /64
 - Refuses to block your own current IP
 - One-click unblock per IP, with expiry shown
 - Unblock all button — also removes old `.htaccess` rules left by version 3.1 or earlier
@@ -427,7 +428,7 @@ A browser-based interface hosted on your server. Password protected. Runs the fu
 **Auth and hardening**
 - bcrypt password verification
 - Optional two-factor login with any authenticator app (TOTP), with replay protection
-- Lockout per visitor IP after 5 failed attempts, doubling on repeat (max 24 hours) — an attacker can only lock out themselves, never the owner
+- Lockout per visitor IP (per /64 network for IPv6) after 5 failed attempts, doubling on repeat (max 24 hours) — an attacker can only lock out themselves, never the owner
 - Session cookie marked `HttpOnly`, `SameSite=Strict` and `Secure` on HTTPS; strict session mode
 - CSRF token on all state-changing actions, including logout
 - Session timeout after 30 minutes of inactivity
@@ -484,7 +485,7 @@ Two-factor login can also be set up from a terminal with `php totp-setup.php` in
 4. Move `public_html/dashboard/whitelist.json`, if you have one, into your `hostlog-config` folder.
 5. Keep `HTACCESS_PATH` pointing at your old `.htaccess` for now, open **IP Blocking**, re-block the IPs you still want blocked, then click **Unblock All** once to remove the old rules — or clear `HTACCESS_PATH` and delete the `# HostLog block` lines yourself.
 
-See `RELEASE_NOTES_3.2.0.md` for the full list of changes.
+See the [v3.2.0 release notes](https://github.com/hypertrophic/HostLog/releases/tag/v3.2.0) for the full list of changes.
 
 ## Regression tests
 

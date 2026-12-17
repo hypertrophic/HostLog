@@ -120,7 +120,7 @@ function domainOptions(array $host_map): string {
         <span class="logo-icon">⬡</span>
         <div>
             <span class="logo-text">HostLog</span>
-            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.2.0</div>
+            <div style="font-size:0.65em;font-family:var(--font-mono);color:rgba(226,230,238,0.3);margin-top:1px;letter-spacing:0.05em;">v3.2.1</div>
         </div>
     </div>
     <nav class="sidebar-nav">
@@ -431,7 +431,7 @@ function domainOptions(array $host_map): string {
                 </thead>
                 <tbody>
                 <?php $rank = 1; foreach ($topIPs as $ip => $count):
-                    $isBlocked = in_array($ip, $blockedIPs);
+                    $isBlocked = in_array($ip, $blockedIPs, true) || in_array(hostlog_block_key((string)$ip), $blockedIPs, true);
                     $isAdmin   = false;
                     $isHosting = false;
                     foreach ($allResults as $res) {
@@ -456,7 +456,7 @@ function domainOptions(array $host_map): string {
                     </td>
                     <td class="action-cell">
                         <?php if ($isBlocked): ?>
-                        <button class="btn btn-sm btn-outline" data-action="unblock" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Unblock</button>
+                        <button class="btn btn-sm btn-outline" data-action="unblock" data-ip="<?= htmlspecialchars(in_array($ip, $blockedIPs, true) ? $ip : (string)hostlog_block_key((string)$ip), ENT_QUOTES) ?>">Unblock</button>
                         <?php else: ?>
                         <button class="btn btn-sm btn-danger" data-action="block" data-ip="<?= htmlspecialchars($ip, ENT_QUOTES) ?>">Block</button>
                         <?php endif; ?>

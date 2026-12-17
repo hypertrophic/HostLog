@@ -113,7 +113,7 @@
         const res = await api('block_ip', { ip, duration });
         if (res.ok) {
             toast(res.message, 'ok');
-            addBlockedRow(ip, res.until);
+            addBlockedRow(res.key || ip, res.until);
         } else {
             toast(res.error, 'error');
         }
