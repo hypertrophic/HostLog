@@ -3,10 +3,10 @@
 
     "domains": {
         "example.com": {
-            "folder": "Main"
+            "folder": "example.com"
         },
-        "sub.example.com": {
-            "folder": "Sub",
+        "shop.example.com": {
+            "folder": "shop.example.com",
             "thresholds": {
                 "requests_per_hour": 1000,
                 "requests_per_day": 8000

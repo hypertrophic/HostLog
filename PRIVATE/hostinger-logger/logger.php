@@ -85,7 +85,7 @@ function hostlog_logger_is_blocked(string $ip, string $file): bool {
     return $until === 0 || $until > time();
 }
 
-function hostlog_logger_write(string $folder, string $entry): void {
+function hostlog_logger_write(string $folder, string $entry, int $max_size): void {
     if (!is_dir($folder) && !@mkdir($folder, 0750, true) && !is_dir($folder)) return;
     $log_file = $folder . '/access-' . date('Y-m-d') . '.log';
     // Lock a separate stable file so rotation and append cannot race each other.
@@ -93,7 +93,7 @@ function hostlog_logger_write(string $folder, string $entry): void {
     if (!$lock) return;
     if (flock($lock, LOCK_EX)) {
         clearstatcache(true, $log_file);
-        if (is_file($log_file) && filesize($log_file) >= LOG_MAX_SIZE) {
+        if (is_file($log_file) && filesize($log_file) >= $max_size) {
             $archive = $folder . '/access-' . date('Y-m-d') . '-' . time() . '-' . bin2hex(random_bytes(4)) . '.log';
             if (!@rename($log_file, $archive)) { flock($lock, LOCK_UN); fclose($lock); return; }
         }
@@ -106,16 +106,33 @@ function hostlog_logger_write(string $folder, string $entry): void {
 }
 
 (static function (): void {
-    require __DIR__ . '/config.php';   // defines $host_map, $ignore_ips, $trusted_proxies, $custom_field
+  // Fail-safe: nothing in HostLog may ever take your website down. If the config is
+  // missing or has a typo, or anything else goes wrong, logging is skipped and your
+  // site keeps working. The dashboard's setup check reports the problem.
+  try {
+    $config = __DIR__ . '/config.php';
+    if (!is_file($config)) return;
+    try {
+        require $config;   // defines $host_map, $ignore_ips, $trusted_proxies, $custom_field
+    } catch (\Throwable $e) {
+        error_log('HostLog: logger config.php could not be loaded (' . $e->getMessage() . '). Logging is off until it is fixed.');
+        return;
+    }
+    if (!defined('LOG_BASE_PATH') || !isset($host_map) || !is_array($host_map)) return;
+    $log_max_size  = defined('LOG_MAX_SIZE') ? (int)LOG_MAX_SIZE : 5 * 1024 * 1024;
+    $blocklist     = defined('BLOCKLIST_FILE') ? (string)BLOCKLIST_FILE : LOG_BASE_PATH . '/blocklist.json';
 
-    if (defined('LOG_TIMEZONE') && LOG_TIMEZONE !== '') date_default_timezone_set(LOG_TIMEZONE);
+    if (defined('LOG_TIMEZONE') && LOG_TIMEZONE !== '') @date_default_timezone_set(LOG_TIMEZONE);
 
-    $ip          = hostlog_logger_real_ip($trusted_proxies ?? []);
-    $raw_host    = (string)($_SERVER['HTTP_HOST'] ?? 'unknown');
-    $host        = strtolower(preg_replace('/:\d+$/', '', $raw_host));
-    $folder_name = $host_map[$raw_host] ?? $host_map[$host] ?? null;
-    $blocked     = defined('BLOCKLIST_FILE') && hostlog_logger_is_blocked($ip, (string)BLOCKLIST_FILE);
-    $ignored     = in_array($ip, $ignore_ips ?? [], true);
+    $ip       = hostlog_logger_real_ip(is_array($trusted_proxies ?? null) ? $trusted_proxies : []);
+    $raw_host = (string)($_SERVER['HTTP_HOST'] ?? 'unknown');
+    $host     = strtolower(preg_replace('/:\d+$/', '', $raw_host));
+    $bare     = preg_replace('/^www\./', '', $host);
+    // "www.example.com" and "example.com" share a folder unless both are listed.
+    $folder_name = $host_map[$raw_host] ?? $host_map[$host] ?? $host_map[$bare] ?? $host_map['www.' . $bare] ?? null;
+    if ($folder_name !== null && !preg_match('/^[A-Za-z0-9._-]+$/', (string)$folder_name)) $folder_name = null;
+    $blocked  = hostlog_logger_is_blocked($ip, $blocklist);
+    $ignored  = in_array($ip, is_array($ignore_ips ?? null) ? $ignore_ips : [], true);
 
     // --- LOG ON SHUTDOWN (so the final status code is known) ---
     if ($folder_name !== null && !$ignored) {
@@ -127,29 +144,34 @@ function hostlog_logger_write(string $folder, string $entry): void {
 
         // Optional custom field extracted from the URL path (configured in config.php)
         $custom_value = '';
-        if (!empty($custom_field) && $host === strtolower($custom_field['domain'])) {
+        $custom_label = '';
+        if (!empty($custom_field) && is_array($custom_field) && $bare === preg_replace('/^www\./', '', strtolower((string)($custom_field['domain'] ?? '')))) {
             $path      = parse_url($request, PHP_URL_PATH) ?? '/';
             $raw_value = hostlog_logger_sanitize(basename((string)$path), 100);
             $pattern   = defined('CUSTOM_FIELD_PATTERN') ? CUSTOM_FIELD_PATTERN : null;
-            if ($pattern === null || preg_match($pattern, $raw_value)) $custom_value = $raw_value;
+            if ($pattern === null || @preg_match($pattern, $raw_value)) $custom_value = $raw_value;
+            $custom_label = preg_replace('/\W/', '', (string)($custom_field['label'] ?? ''));
         }
-        $custom_label = !empty($custom_field) ? preg_replace('/\W/', '', (string)$custom_field['label']) : '';
-        $folder       = LOG_BASE_PATH . '/' . $folder_name;
+        $folder = LOG_BASE_PATH . '/' . $folder_name;
 
-        register_shutdown_function(static function () use ($time, $ip, $method, $request, $referer, $user_agent, $custom_label, $custom_value, $folder): void {
-            $status = http_response_code();
-            $error  = error_get_last();
-            if ($error && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) $status = 500;
-            $parts = [
-                "[{$time}]",
-                $ip,
-                "{$method} {$request}",
-                'Status:' . (is_int($status) && $status > 0 ? $status : '-'),
-                "Ref:{$referer}",
-                "UA:{$user_agent}",
-            ];
-            if ($custom_value !== '' && $custom_label !== '') $parts[] = "{$custom_label}:{$custom_value}";
-            hostlog_logger_write($folder, implode(' | ', $parts) . "\n");
+        register_shutdown_function(static function () use ($time, $ip, $method, $request, $referer, $user_agent, $custom_label, $custom_value, $folder, $log_max_size): void {
+            try {
+                $status = http_response_code();
+                $error  = error_get_last();
+                if ($error && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) $status = 500;
+                $parts = [
+                    "[{$time}]",
+                    $ip,
+                    "{$method} {$request}",
+                    'Status:' . (is_int($status) && $status > 0 ? $status : '-'),
+                    "Ref:{$referer}",
+                    "UA:{$user_agent}",
+                ];
+                if ($custom_value !== '' && $custom_label !== '') $parts[] = "{$custom_label}:{$custom_value}";
+                hostlog_logger_write($folder, implode(' | ', $parts) . "\n", $log_max_size);
+            } catch (\Throwable $e) {
+                // Never let logging break the response.
+            }
         });
     }
 
@@ -163,4 +185,7 @@ function hostlog_logger_write(string $folder, string $entry): void {
         echo "Forbidden\n";
         exit;
     }
+  } catch (\Throwable $e) {
+    // Fail open: a HostLog problem must not stop your site.
+  }
 })();

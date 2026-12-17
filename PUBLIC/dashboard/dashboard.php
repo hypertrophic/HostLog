@@ -78,6 +78,10 @@ foreach ($allResults as $domain => $res) {
 }
 usort($allFlagged, fn($a, $b) => strcmp($b['timestamp'], $a['timestamp']));
 
+// Setup check
+$setupChecks = hostlog_setup_checks();
+$setupFails  = count(array_filter($setupChecks, fn($c) => $c['status'] === 'fail'));
+
 // Blocked IPs (enforced by the logger) and old .htaccess rules from 3.1 or earlier
 $blocklist   = hostlog_blocklist();
 $legacyIPs   = hostlog_legacy_blocked();
@@ -122,6 +126,12 @@ function domainOptions(array $host_map): string {
     <nav class="sidebar-nav">
         <a href="#overview"   class="nav-item active" data-section="overview">
             <span class="nav-icon">◈</span> Overview
+        </a>
+        <a href="#setup"      class="nav-item" data-section="setup">
+            <span class="nav-icon">✓</span> Setup check
+            <?php if ($setupFails > 0): ?>
+            <span class="nav-badge"><?= $setupFails ?></span>
+            <?php endif; ?>
         </a>
         <a href="#alerts"     class="nav-item" data-section="alerts">
             <span class="nav-icon">◉</span> Alerts
@@ -185,6 +195,16 @@ function domainOptions(array $host_map): string {
                 </select>
             </form>
         </div>
+
+        <?php if ($setupFails > 0): ?>
+        <div class="card setup-alert">
+            <div class="card-body">
+                <strong><?= $setupFails ?> setup problem(s) need attention.</strong>
+                <span class="text-muted small">HostLog may not be logging or protecting your site yet.</span>
+                <a href="#setup" class="nav-link-inline" data-goto="setup">Open Setup check →</a>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <div class="stat-grid">
             <?php
@@ -250,6 +270,52 @@ function domainOptions(array $host_map): string {
                 </tbody>
             </table>
         </div>
+    </section>
+
+    <!-- ── SETUP CHECK ───────────────────────────────────── -->
+    <section class="section" id="setup">
+        <div class="section-header">
+            <h1>Setup check</h1>
+        </div>
+        <div class="card">
+            <ul class="check-list">
+                <?php foreach ($setupChecks as $c): ?>
+                <li class="check-item check-<?= $c['status'] ?>">
+                    <span class="check-icon"><?= ['ok' => '✓', 'warn' => '!', 'fail' => '✕'][$c['status']] ?></span>
+                    <div>
+                        <div class="check-title"><?= htmlspecialchars($c['title']) ?></div>
+                        <?php if ($c['detail'] !== ''): ?><div class="check-detail mono"><?= htmlspecialchars($c['detail']) ?></div><?php endif; ?>
+                    </div>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+
+        <?php if (!hostlog_totp_enabled()): ?>
+        <div class="card">
+            <div class="card-header">Turn on two-factor login</div>
+            <div class="card-body">
+                <ol class="setup-steps">
+                    <li>Click <strong>Create code</strong>, then add it to an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…) by choosing "enter a setup key" and typing the key shown.</li>
+                    <li>Type the 6-digit code the app shows and click <strong>Test</strong>.</li>
+                    <li>Only when the test passes: paste the config line over the <code>TOTP_SECRET</code> line in <code>hostlog-config/config.php</code>.</li>
+                </ol>
+                <button class="btn btn-primary" data-action="totp-new">Create code</button>
+                <div id="totpBox" hidden>
+                    <div class="field-wrap"><label>Setup key</label><input type="text" id="totpSecret" class="mono" readonly></div>
+                    <div class="field-row">
+                        <div class="field-wrap flex-1"><label>Code from your app</label><input type="text" id="totpCode" class="mono" inputmode="numeric" maxlength="7" placeholder="123456"></div>
+                        <div class="field-wrap field-btn"><label>&nbsp;</label><button class="btn btn-outline" data-action="totp-test">Test</button></div>
+                    </div>
+                    <div id="totpLineWrap" hidden>
+                        <label class="small text-muted">Config line</label>
+                        <textarea id="totpLine" class="setup-line mono" readonly rows="2"></textarea>
+                    </div>
+                    <p class="field-hint">Lost your phone? Set <code>TOTP_SECRET</code> back to <code>''</code> in config.php to turn two-factor off.</p>
+                </div>
+            </div>
+        </div>
+        <?php endif; ?>
     </section>
 
     <!-- ── ALERTS ────────────────────────────────────────── -->
@@ -422,13 +488,13 @@ function domainOptions(array $host_map): string {
                         <label for="blockDuration">Block for</label>
                         <select id="blockDuration">
                             <option value="3600">1 hour</option>
-                            <option value="86400">24 hours</option>
+                            <option value="86400" selected>24 hours</option>
                             <option value="604800">7 days</option>
                             <option value="2592000">30 days</option>
-                            <option value="0" selected>Permanently</option>
+                            <option value="0">Permanently</option>
                         </select>
                     </div>
-                    <p class="field-hint">Blocks are enforced by the HostLog logger using the real visitor IP, so they work behind Cloudflare. They apply to requests that run PHP; static files such as images are still served. The logger config must point <code>BLOCKLIST_FILE</code> at the same file as this dashboard.</p>
+                    <p class="field-hint">Blocks are enforced by the HostLog logger using the real visitor IP, so they work behind Cloudflare. They apply to requests that run PHP; static files such as images are still served. Prefer timed blocks: mobile and home internet IPs are often shared by many people and change owners.</p>
                     <button class="btn btn-danger" data-action="block-manual">
                         Block IP
                     </button>

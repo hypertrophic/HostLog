@@ -28,6 +28,18 @@ A security and detection-quality release. Read the upgrade notes before deployin
 - **Configurable timezone** for the logger (`LOG_TIMEZONE`) and dashboard (`HOSTLOG_TIMEZONE`).
 - **Dashboard analyses the last 7 days by default** with a period selector (24 hours to all logs), so large log folders no longer hit hosting time or memory limits.
 
+## Easier and safer to install
+
+- **New Quick start** for Hostinger with the real folder layout (`/home/u123456789/domains/yourdomain.com/public_html`) and an "Undo everything" table.
+- **The logger can no longer take a website down.** A missing config file, a typo in it, or any runtime error now just turns logging off; the site keeps working. (In 3.1 a missing comma in the logger config made every page fail.)
+- **Almost nothing to edit.** Logs go to a `logs` folder next to the logger by default, the dashboard finds `hostlog-config` automatically, lists every logged site by itself, and blocking needs no configuration (`logs/blocklist.json`). New users edit one domain line and paste one password line.
+- **First-time password setup in the browser.** Until a password is set, the login page turns your chosen password into the config line, so nobody needs an online bcrypt generator. Nothing is saved and nobody can log in until the line is in `config.php`.
+- **Setup check page** with plain-language checks (logger running, logs arriving, files writable, HTTPS, two-factor) and the exact `.htaccess` line for your account.
+- **Two-factor wizard** that tests your authenticator code before you turn it on, so a mistyped key cannot lock you out.
+- **`www.` handled automatically**: `example.com` in the logger config also logs `www.example.com`.
+- **Friendly error pages** for a missing config folder or a typo in the dashboard config (with the line number).
+- **Safer blocking default:** new blocks last 24 hours unless you choose otherwise.
+
 ## Hostinger CDN compatibility
 
 - Works with no extra setup on Hostinger web hosting: the server puts the visitor's address in `REMOTE_ADDR`, so leave `$trusted_proxies` empty.
@@ -42,8 +54,8 @@ A security and detection-quality release. Read the upgrade notes before deployin
 ## Upgrade warning
 
 1. Back up configs, `.htaccess` files, `whitelist.json` and logs.
-2. Do not overwrite your existing `config.php` files. Upload the new `lib.php`. In the **logger** config, add `BLOCKLIST_FILE` (required for blocking) and optionally `LOG_TIMEZONE`. The new **dashboard** settings (`TOTP_SECRET`, `COOKIE_SECURE`, `HOSTLOG_TIMEZONE`, `$trusted_proxies`, `BLOCKLIST_FILE`, `WHITELIST_FILE`, `DEFAULT_ANALYSIS_DAYS`) have safe defaults if your 3.1 config does not define them; add the ones you want to change.
-3. Set the config folder in `bootstrap.php`; the three old `require_once` paths are gone.
+2. Do not overwrite your existing `config.php` files; your paths and domains keep working. Upload the new `lib.php` and the new `bootstrap.php`. New settings have safe defaults, and blocking uses `blocklist.json` inside your existing `LOG_BASE_PATH` with no change needed.
+3. The dashboard finds `hostlog-config` automatically when it sits in a folder above the dashboard; otherwise write its path in `bootstrap.php`. The three old `require_once` paths are gone.
 4. Move `public_html/dashboard/whitelist.json` into `hostlog-config/`.
 5. Old `# HostLog block` rules in `.htaccess` are no longer written. Set `HTACCESS_PATH` to that file to list and remove them from the dashboard, re-block the IPs you still need, then clear `HTACCESS_PATH`.
 6. Cloudflare users: add Cloudflare's IP ranges to `$trusted_proxies` in both configs. Hostinger CDN users: leave it empty.

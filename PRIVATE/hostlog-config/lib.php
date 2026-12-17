@@ -8,16 +8,29 @@
 // ─── DEFAULTS FOR SETTINGS ADDED IN 3.2 ─────────────────────
 // A 3.1 config.php keeps working: anything it does not define gets a safe default.
 
+if (!defined('LOG_BASE_PATH'))         define('LOG_BASE_PATH',         dirname(__DIR__) . '/logs');
 if (!defined('LOCKOUT_FILE'))          define('LOCKOUT_FILE',          __DIR__ . '/.lockout.json');
 if (!defined('TOTP_SECRET'))           define('TOTP_SECRET',           '');
 if (!defined('TOTP_STATE_FILE'))       define('TOTP_STATE_FILE',       __DIR__ . '/.totp-state.json');
 if (!defined('COOKIE_SECURE'))         define('COOKIE_SECURE',         'auto');
 if (!defined('HOSTLOG_TIMEZONE'))      define('HOSTLOG_TIMEZONE',      '');
-if (!defined('BLOCKLIST_FILE'))        define('BLOCKLIST_FILE',        __DIR__ . '/blocklist.json');
+if (!defined('BLOCKLIST_FILE'))        define('BLOCKLIST_FILE',        LOG_BASE_PATH . '/blocklist.json'); // the logger's default
 if (!defined('WHITELIST_FILE'))        define('WHITELIST_FILE',        __DIR__ . '/whitelist.json');
 if (!defined('HTACCESS_PATH'))         define('HTACCESS_PATH',         '');
 if (!defined('DEFAULT_ANALYSIS_DAYS')) define('DEFAULT_ANALYSIS_DAYS', 7);
 if (!isset($trusted_proxies))          $trusted_proxies = [];
+
+define('HOSTLOG_PLACEHOLDER_HASH', '$2y$12$REPLACE_THIS_WITH_YOUR_ACTUAL_HASH');
+
+// Empty $host_map: use every site folder the logger has created under LOG_BASE_PATH.
+if (empty($host_map)) {
+    $host_map = [];
+    foreach (glob(LOG_BASE_PATH . '/*', GLOB_ONLYDIR) ?: [] as $folder) {
+        $name = basename($folder);
+        if (preg_match('/^[A-Za-z0-9._-]+$/', $name)) $host_map[$name] = $name;
+    }
+    ksort($host_map);
+}
 
 // ─── IP HELPERS ─────────────────────────────────────────────
 
@@ -140,6 +153,7 @@ function hostlog_csrf_valid($token): bool {
  * $fn receives the array by reference; its return value is passed back.
  */
 function hostlog_json_update(string $path, callable $fn) {
+    if (!is_dir(dirname($path))) @mkdir(dirname($path), 0750, true);
     $fh = @fopen($path, 'c+');
     if (!$fh) throw new RuntimeException('Cannot open ' . basename($path));
     try {
@@ -214,6 +228,15 @@ function hostlog_lockout_clear(string $ip): void {
 }
 
 // ─── TOTP (RFC 6238, optional second factor) ────────────────
+
+function hostlog_totp_new_secret(): string {
+    $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    $secret = '';
+    foreach (str_split(random_bytes(20)) as $byte) $secret .= str_pad(decbin(ord($byte)), 8, '0', STR_PAD_LEFT);
+    $out = '';
+    foreach (str_split($secret, 5) as $chunk) $out .= $alphabet[bindec(str_pad($chunk, 5, '0'))];
+    return $out;
+}
 
 function hostlog_totp_enabled(): bool {
     return defined('TOTP_SECRET') && TOTP_SECRET !== '';
@@ -360,4 +383,88 @@ function hostlog_analyzer_config(): array {
         'known_good_bots'          => $known_good_bots,
         'hosting_ipv6_prefixes'    => $hosting_ipv6_prefixes,
     ];
+}
+
+// ─── SETUP CHECK ────────────────────────────────────────────
+
+function hostlog_password_is_set(): bool {
+    return DASHBOARD_PASSWORD_HASH !== HOSTLOG_PLACEHOLDER_HASH
+        && (password_get_info(DASHBOARD_PASSWORD_HASH)['algo'] ?? null) !== null
+        && password_get_info(DASHBOARD_PASSWORD_HASH)['algoName'] !== 'unknown';
+}
+
+/** Where the logger most likely is, so the setup check can print the exact .htaccess line. */
+function hostlog_guess_logger_path(): ?string {
+    $active = (string)ini_get('auto_prepend_file');
+    if ($active !== '' && is_file($active)) return $active;
+    $home = dirname(HOSTLOG_CONFIG_DIR);
+    foreach ([$home . '/hostinger-logger/logger.php', $home . '/logger.php'] as $candidate) {
+        if (is_file($candidate)) return $candidate;
+    }
+    return null;
+}
+
+/**
+ * Plain-language checks for the Setup check panel.
+ * Each item: ['status' => 'ok'|'warn'|'fail', 'title' => ..., 'detail' => ... (HTML-safe text)].
+ */
+function hostlog_setup_checks(): array {
+    global $host_map;
+    $checks = [];
+
+    $loggerActive = function_exists('hostlog_logger_real_ip');
+    $loggerPath   = hostlog_guess_logger_path();
+    $siteHtaccess = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/') . '/.htaccess';
+    if ($loggerActive) {
+        $checks[] = ['status' => 'ok', 'title' => 'Logger is running on this website', 'detail' => ''];
+    } else {
+        $line = $loggerPath !== null
+            ? 'php_value auto_prepend_file "' . $loggerPath . '"'
+            : 'php_value auto_prepend_file "' . dirname(HOSTLOG_CONFIG_DIR) . '/hostinger-logger/logger.php"';
+        $checks[] = ['status' => 'fail', 'title' => 'Logger is not running on this website',
+            'detail' => ($loggerPath === null ? 'Upload the hostinger-logger folder to your home folder first. Then add' : 'Add')
+                      . " this line at the top of {$siteHtaccess} (and of each other website you want to protect):\n{$line}\n"
+                      . 'If your site shows an error afterwards, delete the line again: the site comes straight back.'];
+    }
+
+    if (!is_dir(LOG_BASE_PATH)) {
+        $checks[] = ['status' => 'fail', 'title' => 'No logs folder yet',
+            'detail' => 'Expected ' . LOG_BASE_PATH . '. The logger creates it on the first visit to a website listed in its $host_map. '
+                      . 'Check that your domain is in hostinger-logger/config.php and visit your site once.'];
+    } elseif (empty($host_map)) {
+        $checks[] = ['status' => 'fail', 'title' => 'No websites are being logged yet',
+            'detail' => 'Put your domain in $host_map in hostinger-logger/config.php, then visit your site once.'];
+    } else {
+        $stale = [];
+        foreach ($host_map as $domain => $folder) {
+            $files = glob(LOG_BASE_PATH . '/' . $folder . '/access-*.log') ?: [];
+            $newest = $files ? max(array_map('filemtime', $files)) : 0;
+            if ($newest < time() - 86400) $stale[] = $domain;
+        }
+        $checks[] = $stale
+            ? ['status' => 'warn', 'title' => 'No logs in the last 24 hours for: ' . implode(', ', $stale),
+               'detail' => 'Normal for a site with no visitors. Otherwise check the domain spelling in the logger config.']
+            : ['status' => 'ok', 'title' => 'Logs are arriving for ' . count($host_map) . ' website(s)', 'detail' => ''];
+    }
+
+    $writable = is_dir(LOG_BASE_PATH) ? is_writable(LOG_BASE_PATH) : is_writable(dirname(LOG_BASE_PATH));
+    $checks[] = $writable && is_writable(HOSTLOG_CONFIG_DIR)
+        ? ['status' => 'ok', 'title' => 'Blocking and whitelist can be saved', 'detail' => '']
+        : ['status' => 'fail', 'title' => 'HostLog cannot save files',
+           'detail' => 'Make the logs folder and the hostlog-config folder writable (permissions 755 in File Manager).'];
+
+    $checks[] = hostlog_is_https()
+        ? ['status' => 'ok', 'title' => 'Dashboard uses HTTPS', 'detail' => '']
+        : ['status' => 'fail', 'title' => 'Dashboard is not using HTTPS',
+           'detail' => 'Your password is sent unencrypted. Turn on SSL for this domain in hPanel and open the dashboard with https://'];
+
+    $checks[] = hostlog_totp_enabled()
+        ? ['status' => 'ok', 'title' => 'Two-factor login is on', 'detail' => '']
+        : ['status' => 'warn', 'title' => 'Two-factor login is off', 'detail' => 'Recommended. Use "Turn on two-factor login" below.'];
+
+    if (basename(dirname($_SERVER['SCRIPT_FILENAME'] ?? '')) === 'dashboard') {
+        $checks[] = ['status' => 'warn', 'title' => 'Dashboard is at the default address /dashboard/',
+            'detail' => 'Optional: rename the dashboard folder to something only you know, to cut down on automated login attempts.'];
+    }
+    return $checks;
 }

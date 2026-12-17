@@ -110,6 +110,38 @@ class LoggerTests(unittest.TestCase):
         src = (ROOT/'PRIVATE/hostinger-logger/logger.php').read_text()
         self.assertIn("Cache-Control: private, no-store", src)
 
+
+    def run_site(self, config_text, host='example.com'):
+        """Runs a request through the logger exactly like auto_prepend_file does; returns (site output, log lines)."""
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home/'hostinger-logger').mkdir()
+            shutil.copy(ROOT/'PRIVATE/hostinger-logger/logger.php', home/'hostinger-logger'/'logger.php')
+            (home/'hostinger-logger'/'config.php').write_text(config_text)
+            site = home/'index.php'
+            site.write_text('<?php echo "SITE OK";')
+            php = ['php', '-d', f"auto_prepend_file={home/'hostinger-logger'/'logger.php'}", '-r',
+                   f"$_SERVER=['REMOTE_ADDR'=>'203.0.113.20','HTTP_HOST'=>'{host}','REQUEST_METHOD'=>'GET','REQUEST_URI'=>'/','HTTP_USER_AGENT'=>'t']; include '{home/'hostinger-logger'/'logger.php'}'; include '{site}';"]
+            out = subprocess.run(php, capture_output=True, text=True).stdout
+            logs = [l for f in (home/'logs').rglob('access-*.log') for l in f.read_text().splitlines()] if (home/'logs').exists() else []
+            return out, logs
+
+    def test_shipped_config_works_unchanged_and_handles_www(self):
+        shipped = (ROOT/'PRIVATE/hostinger-logger/config.php').read_text()
+        out, logs = self.run_site(shipped, host='www.example.com')
+        self.assertIn('SITE OK', out)
+        self.assertEqual(len(logs), 1, 'logs go to ../logs by default and www. matches the bare domain')
+
+    def test_typo_in_config_never_breaks_the_site(self):
+        broken = (ROOT/'PRIVATE/hostinger-logger/config.php').read_text().replace("'example.com' => 'example.com',", "'example.com' => 'example.com'\n    'oops'")
+        out, logs = self.run_site(broken)
+        self.assertIn('SITE OK', out)
+        self.assertEqual(logs, [])
+
+    def test_missing_or_empty_config_never_breaks_the_site(self):
+        out, _ = self.run_site('<?php // nothing here')
+        self.assertIn('SITE OK', out)
+
     def test_blocklist_uses_real_ip_behind_proxy_and_expires(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
@@ -149,7 +181,7 @@ class DashboardTests(unittest.TestCase):
         cls.base = Path(cls.tmp.name)
         cls.web = cls.base/'dashboard'
         shutil.copytree(ROOT/'PUBLIC/dashboard', cls.web)
-        cls.private = cls.base/'private'
+        cls.private = cls.base/'hostlog-config'   # found automatically by bootstrap.php
         shutil.copytree(ROOT/'PRIVATE/hostlog-config', cls.private)
         cls.logs = cls.base/'logs'/'Main'
         cls.logs.mkdir(parents=True)
@@ -157,12 +189,12 @@ class DashboardTests(unittest.TestCase):
         content = config.read_text()
         hashed = subprocess.check_output(['php','-r',"echo password_hash('testpassword', PASSWORD_BCRYPT);"], text=True)
         content = content.replace('$2y$12$REPLACE_THIS_WITH_YOUR_ACTUAL_HASH', hashed)
-        content = content.replace('/home/your-username/logs', str(cls.base/'logs'))
+        content = content.replace("dirname(__DIR__) . '/logs'", repr(str(cls.base/'logs')))
+        content = content.replace("$host_map = [];", "$host_map = ['example.com' => 'Main'];")
         content = content.replace("define('HTACCESS_PATH',      '');", f"define('HTACCESS_PATH',      '{cls.base/'site.htaccess'}');")
         content = content.replace("$trusted_proxies = [];", "$trusted_proxies = ['127.0.0.1'];")
         config.write_text(content)
-        boot = cls.web/'bootstrap.php'
-        boot.write_text(boot.read_text().replace('/home/your-username/hostlog-config', str(cls.private)))
+
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
             cls.port=sock.getsockname()[1]
@@ -225,6 +257,20 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue((self.logs/f'access-{recent}.log').exists())
 
 
+
+    def test_auto_discovers_sites_and_setup_check_lists_problems(self):
+        _, _, html, _, _ = self.login('198.51.100.25')
+        self.assertIn('Setup check', html)
+        self.assertIn('Logger is not running on this website', html)
+        self.assertIn('php_value auto_prepend_file', html)
+
+    def test_two_factor_wizard_tests_code_before_showing_line(self):
+        _, _, _, _, action = self.login('198.51.100.26')
+        res = action('totp_new')
+        self.assertTrue(res['ok']); self.assertRegex(res['secret'], r'^[A-Z2-7]{32}$')
+        code = subprocess.run(['php', '-r', f"define('LOG_BASE_PATH','/tmp'); require '{ROOT}/PRIVATE/hostlog-config/lib.php'; echo hostlog_totp_code('{res['secret']}', intdiv(time(), 30));"], capture_output=True, text=True, check=True).stdout
+        self.assertTrue(action('totp_test', secret=res['secret'], code=code)['ok'])
+
     def test_lockout_is_per_ip_so_attacker_cannot_lock_out_owner(self):
         _, attacker = self.client('203.0.113.66')
         for _ in range(5):
@@ -268,7 +314,7 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(action('block_ip', ip='198.51.100.24')['ok'], 'must refuse to block your own IP')
         self.assertFalse(action('block_ip', ip='192.0.2.45', duration='123')['ok'])
         self.assertTrue(action('block_ip', ip='192.0.2.45', duration='3600')['ok'])
-        data = json.loads((self.private/'blocklist.json').read_text())
+        data = json.loads((self.base/'logs'/'blocklist.json').read_text())
         self.assertGreater(data['192.0.2.45']['until'], time.time())
         self.assertNotIn('192.0.2.45', htaccess.read_text(), 'new blocks must not be written to .htaccess')
         self.assertTrue(action('unblock_ip', ip='192.0.2.44')['ok'])
@@ -276,6 +322,49 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('RewriteEngine On', htaccess.read_text())
         self.assertTrue(action('unblock_all')['ok'])
         self.assertEqual(action('get_blocked')['ips'], [])
+
+
+@unittest.skipUnless(shutil.which('php'), 'PHP unavailable')
+class FirstRunTests(unittest.TestCase):
+    """A brand-new install: shipped configs, nothing edited yet."""
+    def test_unconfigured_dashboard_offers_password_setup_and_never_logs_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            shutil.copytree(ROOT/'PRIVATE/hostlog-config', home/'hostlog-config')
+            web = home/'domains'/'example.com'/'public_html'/'dashboard'
+            shutil.copytree(ROOT/'PUBLIC/dashboard', web)
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+            server = subprocess.Popen(['php', '-S', f'127.0.0.1:{port}', '-t', str(web)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                url = f'http://127.0.0.1:{port}/'
+                for _ in range(100):
+                    try:
+                        page = urllib.request.urlopen(url, timeout=1).read().decode(); break
+                    except OSError: time.sleep(.05)
+                self.assertIn('First-time setup', page, 'config folder found automatically from domains/<site>/public_html')
+                data = urllib.parse.urlencode({'new_password': 'correct horse battery', 'confirm_password': 'correct horse battery'}).encode()
+                page = urllib.request.urlopen(url, data).read().decode()
+                self.assertIn("define(&#039;DASHBOARD_PASSWORD_HASH&#039;, &#039;$2y$", page)
+                self.assertNotIn('Overview', page)
+                short = urllib.request.urlopen(url, urllib.parse.urlencode({'new_password': 'short', 'confirm_password': 'short'}).encode()).read().decode()
+                self.assertIn('at least 12 characters', short)
+                # Even "logging in" with the placeholder must fail
+                page = urllib.request.urlopen(url, urllib.parse.urlencode({'password': ''}).encode()).read().decode()
+                self.assertNotIn('Overview', page)
+            finally:
+                server.terminate(); server.wait(timeout=5)
+
+    def test_dashboard_config_typo_shows_friendly_message(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            shutil.copytree(ROOT/'PRIVATE/hostlog-config', home/'hostlog-config')
+            cfg = home/'hostlog-config'/'config.php'
+            cfg.write_text(cfg.read_text().replace("define('SESSION_TIMEOUT',    30 * 60);", "define('SESSION_TIMEOUT',    30 * 60)"))
+            shutil.copytree(ROOT/'PUBLIC/dashboard', home/'public_html'/'dashboard')
+            out = subprocess.run(['php', '-r', f"$_SERVER['SCRIPT_FILENAME']='index.php'; chdir('{home/'public_html'/'dashboard'}'); include 'index.php';"], capture_output=True, text=True).stdout
+            self.assertIn('config.php has a typo', out)
+            self.assertIn('line', out)
 
 
 @unittest.skipUnless(shutil.which('php'), 'PHP unavailable')

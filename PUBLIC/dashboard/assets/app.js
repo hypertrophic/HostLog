@@ -351,7 +351,41 @@
         'download-filtered': ()  => window.downloadLogs(true),
         'delete-logs':       ()  => window.deleteLogs(),
         'export-custom':     ()  => window.exportCustom(),
+        'totp-new':          ()  => totpNew(),
+        'totp-test':         ()  => totpTest(),
     };
+
+    // ─── TWO-FACTOR SETUP ─────────────────────────────────────
+
+    async function totpNew() {
+        const res = await api('totp_new');
+        if (!res.ok) { toast(res.error, 'error'); return; }
+        document.getElementById('totpBox').hidden = false;
+        document.getElementById('totpSecret').value = res.secret.match(/.{1,4}/g).join(' ');
+        document.getElementById('totpSecret').dataset.secret = res.secret;
+        document.getElementById('totpLine').value = res.line;
+        document.getElementById('totpLineWrap').hidden = true;
+        document.getElementById('totpCode').value = '';
+    }
+
+    async function totpTest() {
+        const secret = document.getElementById('totpSecret')?.dataset.secret || '';
+        const code   = document.getElementById('totpCode')?.value || '';
+        const res = await api('totp_test', { secret, code });
+        if (res.ok) {
+            toast(res.message, 'ok');
+            document.getElementById('totpLineWrap').hidden = false;
+        } else {
+            toast(res.error, 'error');
+        }
+    }
+
+    document.querySelectorAll('[data-goto]').forEach(link => {
+        link.addEventListener('click', event => {
+            event.preventDefault();
+            document.querySelector(`.nav-item[data-section="${link.dataset.goto}"]`)?.click();
+        });
+    });
 
     document.addEventListener('click', event => {
         const el = event.target.closest('[data-action]');

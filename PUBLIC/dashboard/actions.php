@@ -111,6 +111,30 @@ switch ($action) {
         });
         respondOk(['message' => "Removed {$value} from whitelist"]);
 
+    // --- Two-factor setup: create a secret (not active until pasted into config.php) ---
+    case 'totp_new':
+        $secret = hostlog_totp_new_secret();
+        $label  = rawurlencode('HostLog:' . ($_SERVER['HTTP_HOST'] ?? 'dashboard'));
+        respondOk([
+            'secret' => $secret,
+            'uri'    => "otpauth://totp/{$label}?secret={$secret}&issuer=HostLog&digits=6&period=30",
+            'line'   => "define('TOTP_SECRET', '{$secret}');",
+        ]);
+
+    // --- Two-factor setup: check the authenticator app shows the right codes ---
+    case 'totp_test':
+        $secret = strtoupper(postString('secret'));
+        $code   = preg_replace('/\s+/', '', postString('code'));
+        if (!preg_match('/^[A-Z2-7]{32}$/', $secret)) respondError('Create a code first');
+        if (!preg_match('/^\d{6}$/', $code)) respondError('Enter the 6-digit code from your app');
+        $now = intdiv(time(), 30);
+        foreach ([0, -1, 1] as $drift) {
+            if (hash_equals(hostlog_totp_code($secret, $now + $drift), $code)) {
+                respondOk(['message' => 'Code is correct. Now paste the line into config.php.']);
+            }
+        }
+        respondError('That code does not match. Check the app entry and the time on your phone.');
+
     // --- Get whitelist ---
     case 'get_whitelist':
         respondOk(['whitelist' => hostlog_effective_whitelist()]);

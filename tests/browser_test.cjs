@@ -10,18 +10,18 @@ const root = path.resolve(__dirname, '..');
 
 (async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hostlog-browser-'));
-    const web = path.join(temp, 'dashboard'), priv = path.join(temp, 'private');
+    const web = path.join(temp, 'dashboard'), priv = path.join(temp, 'hostlog-config');
     fs.cpSync(path.join(root, 'PUBLIC/dashboard'), web, {recursive: true});
     fs.cpSync(path.join(root, 'PRIVATE/hostlog-config'), priv, {recursive: true});
     fs.mkdirSync(path.join(temp, 'logs/Main'), {recursive:true});
     const hash = execFileSync('php', ['-r', "echo password_hash('testpassword', PASSWORD_BCRYPT);"]).toString();
     let config = fs.readFileSync(path.join(priv,'config.php'), 'utf8');
     config = config.replace('$2y$12$REPLACE_THIS_WITH_YOUR_ACTUAL_HASH', hash)
-        .replace('/home/your-username/logs', path.join(temp,'logs'))
+        .replace("dirname(__DIR__) . '/logs'", `'${path.join(temp,'logs')}'`)
+        .replace("$host_map = [];", "$host_map = ['example.com' => 'Main'];")
         .replace("define('HTACCESS_PATH',      '');", `define('HTACCESS_PATH',      '${path.join(temp,'site.htaccess')}');`);
     fs.writeFileSync(path.join(priv, 'config.php'), config);
-    const boot = path.join(web, 'bootstrap.php');
-    fs.writeFileSync(boot, fs.readFileSync(boot, 'utf8').replace('/home/your-username/hostlog-config', priv));
+
     const sock = net.createServer();
     await new Promise(resolve => sock.listen(0, '127.0.0.1', resolve));
     const port = sock.address().port;

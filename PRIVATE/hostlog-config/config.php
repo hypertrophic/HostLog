@@ -1,18 +1,19 @@
 <?php
 // ============================================================
 //  CONFIG.PHP — HostLog Dashboard Configuration
-//  Keep this file outside public_html.
-//  To generate a password hash, run:
-//      php -r "echo password_hash('your-password', PASSWORD_BCRYPT);"
+//  Keep this folder (hostlog-config) in your hosting home folder,
+//  outside public_html. Everything has a working default; the only
+//  required step is the password below.
 // ============================================================
 
-// --- CREDENTIALS ---
-// Replace with your bcrypt-hashed password
+// --- PASSWORD ---  ← REQUIRED
+// Open the dashboard in your browser: until a password is set, the login page
+// shows a form that creates this line for you. Copy it over the line below.
 define('DASHBOARD_PASSWORD_HASH', '$2y$12$REPLACE_THIS_WITH_YOUR_ACTUAL_HASH');
 
 // --- TWO-FACTOR LOGIN (optional, recommended) ---
-// Generate a secret with:  php totp-setup.php   (run it from this folder)
-// then scan the printed link with an authenticator app. Leave empty to disable.
+// After logging in, open "Setup check" in the dashboard: it creates this line
+// for you and shows the code to add to an authenticator app. Empty = off.
 define('TOTP_SECRET', '');
 
 // --- SESSION SETTINGS ---
@@ -41,10 +42,11 @@ define('HOSTLOG_TIMEZONE',   '');
 $trusted_proxies = [];
 
 // --- PATHS ---
-// Must match your logger's config.php LOG_BASE_PATH
-define('LOG_BASE_PATH',      '/home/your-username/logs');
-define('BLOCKLIST_FILE',     __DIR__ . '/blocklist.json');  // Read by the logger; set the same path in its config
+// Must be the same folder as LOG_BASE_PATH in the logger's config.php.
+// The default (a "logs" folder next to this one) matches the logger's default.
+define('LOG_BASE_PATH',      dirname(__DIR__) . '/logs');
 define('WHITELIST_FILE',     __DIR__ . '/whitelist.json');  // Runtime whitelist edits, outside web root
+// Blocked IPs are saved to LOG_BASE_PATH/blocklist.json, where the logger reads them.
 
 // Upgrading from 3.1 or earlier: the path of the .htaccess that holds old
 // "# HostLog block" rules, so the dashboard can list and remove them. New blocks
@@ -56,11 +58,10 @@ define('HTACCESS_PATH',      '');
 define('DEFAULT_ANALYSIS_DAYS', 7);
 
 // --- DOMAIN MAP ---
-// Must match your logger's config.php $host_map
-$host_map = [
-    'example.com'     => 'Main',
-    'sub.example.com' => 'Sub',
-];
+// Leave empty: the dashboard shows every site folder the logger has created.
+// Only fill this in to give folders different display names, e.g.
+//   'example.com' => 'Main',   (domain => folder name used in the logger config)
+$host_map = [];
 
 // --- ANALYSIS THRESHOLDS ---
 $thresholds = [

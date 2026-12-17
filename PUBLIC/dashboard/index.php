@@ -16,6 +16,24 @@ $locked = false;
 $ip     = hostlog_client_ip();
 $totp   = hostlog_totp_enabled();
 
+// ─── FIRST-RUN SETUP ────────────────────────────────────────
+// Until a password is set in config.php, nobody can log in. This form only turns a
+// password into the line to paste into config.php; it saves nothing and grants nothing.
+
+$setupMode = !hostlog_password_is_set();
+$setupLine = '';
+if ($setupMode && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $new     = (string)($_POST['new_password'] ?? '');
+    $confirm = (string)($_POST['confirm_password'] ?? '');
+    if (strlen($new) < 12) {
+        $error = 'Use at least 12 characters. A short sentence is easy to remember and hard to guess.';
+    } elseif (!hash_equals($new, $confirm)) {
+        $error = 'The two passwords do not match.';
+    } else {
+        $setupLine = "define('DASHBOARD_PASSWORD_HASH', '" . password_hash($new, PASSWORD_DEFAULT) . "');";
+    }
+}
+
 // ─── LOCKOUT CHECK (per visitor IP) ─────────────────────────
 // Counting per IP means an attacker can only lock out themselves, not the owner.
 
@@ -29,7 +47,7 @@ if ($remaining > 0) {
 // If the hostlog-config folder is not writable, login is refused rather than
 // allowed without brute-force protection.
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) try {
+if (!$setupMode && $_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) try {
     $password = (string)($_POST['password'] ?? '');
     $code     = preg_replace('/\s+/', '', (string)($_POST['totp'] ?? ''));
 
@@ -89,6 +107,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) try {
         </div>
         <?php endif; ?>
 
+        <?php if ($setupMode): ?>
+        <div class="setup-box">
+            <p class="setup-title">First-time setup: choose a password</p>
+            <?php if ($setupLine === ''): ?>
+            <p class="setup-text">Type the password you want for this dashboard. HostLog turns it into a line for your config file. Nothing is saved on this page.</p>
+            <form method="POST" class="setup-form" autocomplete="off">
+                <div class="field-wrap">
+                    <label for="new_password">New password (12+ characters)</label>
+                    <input type="password" id="new_password" name="new_password" minlength="12" required autofocus autocomplete="new-password">
+                </div>
+                <div class="field-wrap">
+                    <label for="confirm_password">Type it again</label>
+                    <input type="password" id="confirm_password" name="confirm_password" minlength="12" required autocomplete="new-password">
+                </div>
+                <button type="submit" class="btn btn-primary btn-full"><span>Create config line</span></button>
+            </form>
+            <?php else: ?>
+            <ol class="setup-steps">
+                <li>Open <code>hostlog-config/config.php</code> in Hostinger File Manager.</li>
+                <li>Replace the whole line that starts with <code>define('DASHBOARD_PASSWORD_HASH'</code> with:</li>
+            </ol>
+            <textarea class="setup-line mono" readonly rows="3"><?= htmlspecialchars($setupLine) ?></textarea>
+            <ol class="setup-steps" start="3">
+                <li>Save the file, then reload this page and log in with your new password.</li>
+            </ol>
+            <?php endif; ?>
+        </div>
+        <?php else: ?>
         <form method="POST" class="login-form" autocomplete="off">
             <div class="field-wrap">
                 <label for="password">Password</label>
@@ -122,6 +168,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) try {
                 <span class="btn-arrow">→</span>
             </button>
         </form>
+        <?php endif; ?>
 
         <p class="login-footer">HostLog v3.2.0</p>
     </div>

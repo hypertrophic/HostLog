@@ -1,23 +1,26 @@
 <?php
 // ============================================================
 //  CONFIG.PHP — Logger Configuration
-//  Edit this file to match your hosting setup.
-//  Include this file at the top of logger.php.
+//  Usually the ONLY thing to change here is $host_map (your domain names).
+//  A typo in this file never breaks your website: the logger just stops
+//  logging, and the dashboard's Setup check tells you.
 // ============================================================
 
 // --- LOG STORAGE PATH ---
-// Absolute path to the folder where logs will be stored.
-// Must be outside public_html so logs are not browser-accessible.
-// On Hostinger, this is typically: /home/your-username/logs
-define('LOG_BASE_PATH', '/home/your-username/logs');
+// Folder where logs are stored. Must be outside public_html.
+// The default puts it next to this folder: if this file is in
+// /home/u123456789/hostinger-logger/, logs go to /home/u123456789/logs
+// No change needed if you followed the Quick start.
+define('LOG_BASE_PATH', dirname(__DIR__) . '/logs');
 
-// --- DOMAIN → FOLDER MAP ---
-// Map each domain or subdomain to a folder name under LOG_BASE_PATH.
-// Logs for each domain will be saved in their own subfolder.
-// Add or remove entries as needed.
+// --- YOUR DOMAINS ---  ← EDIT THIS
+// Put your own domain on the left. The right side is the folder name its logs
+// are saved in (letters, numbers, dots, dashes). "www." is handled automatically:
+// 'example.com' also logs visits to www.example.com.
+// One line per website. Keep the quotes and the comma at the end of each line.
 $host_map = [
-    'example.com'        => 'Main',
-    'sub.example.com'    => 'Sub',
+    'example.com' => 'example.com',
+    // 'shop.example.com' => 'shop.example.com',
 ];
 
 // --- IGNORE IPS ---
@@ -37,12 +40,12 @@ $trusted_proxies = [];
 // Optionally extract a custom value from the URL path for a specific domain.
 // Useful for tracking identifiers like member IDs, product slugs, etc.
 // Set to null to disable.
-$custom_field = [
-    'domain' => 'sub.example.com',   // Which domain to extract from
-    'label'  => 'MemberID',          // Label used in the log entry
-];
-// Set to null to disable custom field extraction entirely:
-// $custom_field = null;
+// Off by default. Example:
+// $custom_field = [
+//     'domain' => 'shop.example.com',  // Which domain to extract from
+//     'label'  => 'ProductID',         // Label used in the log entry
+// ];
+$custom_field = null;
 
 // --- CUSTOM FIELD VALIDATION (optional) ---
 // If set, only values matching this pattern will be logged.
@@ -51,11 +54,10 @@ define('CUSTOM_FIELD_PATTERN', null);
 // Example: define('CUSTOM_FIELD_PATTERN', '#^ID\d+$#i');
 
 // --- BLOCKLIST ---
-// Path to the blocklist written by the HostLog dashboard (blocklist.json in your
-// hostlog-config folder). Requests from listed IPs get a 403 before your site runs.
-// This uses the real visitor IP, so blocking works behind Cloudflare.
-// Leave empty to turn blocking off.
-define('BLOCKLIST_FILE', '/home/your-username/hostlog-config/blocklist.json');
+// The dashboard saves blocked IPs to blocklist.json inside the logs folder, and the
+// logger refuses them with a 403. Nothing to set up. To use another file, or ''
+// to turn blocking off:
+// define('BLOCKLIST_FILE', '');
 
 // --- TIMEZONE ---
 // Timezone for log timestamps and daily file names, e.g. 'Africa/Casablanca' or 'UTC'.
