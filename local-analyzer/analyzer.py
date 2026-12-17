@@ -10,6 +10,7 @@
 import re
 import json
 import glob
+from urllib.parse import unquote
 from pathlib import Path
 import ipaddress
 from typing import List, Tuple, Dict, Set, Optional
@@ -77,9 +78,72 @@ LOG_PATTERN = re.compile(
     r'^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]'
     r'\s*\|\s*(?P<ip>[\d\.a-fA-F:]+)'
     r'\s*\|\s*(?P<method>[A-Z]+)\s+(?P<path>\S+)'
+    r'(?:\s*\|\s*Status:(?P<status>\d{3}|-))?'   # added in 3.2; optional for older logs
     r'\s*\|\s*Ref:(?P<referer>.*?)'
     r'\s*\|\s*UA:(?P<ua>.*?)(?:\s*\|\s*(?P<custom_key>\w+):(?P<custom_value>.*))?$'
 )
+
+# ─── PATH NORMALIZATION AND MATCHING ────────────────────────
+# Attackers hide probes with encoding (/%73hell.php), extra slashes (//xmlrpc.php),
+# dot segments (/a/../wp-login.php) or sub-folders (/blog/xmlrpc.php). Every path is
+# cleaned the same way before any rule is checked. Keep in sync with analyzer.php.
+
+_CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+
+def _decode_repeated(s):
+    for _ in range(3):
+        d = unquote(s, errors='replace')
+        if d == s:
+            break
+        s = d
+    return s
+
+def normalize_path(raw):
+    """Returns (normalized lowercase path, normalized lowercase query)."""
+    path, _, query = raw.partition('?')
+    path  = _CONTROL.sub('', _decode_repeated(path).replace('\\', '/')).lower()
+    query = _CONTROL.sub('', _decode_repeated(query)).lower()
+    out = []
+    for seg in path.split('/'):
+        if seg in ('', '.'):
+            continue
+        if seg == '..':
+            if out:
+                out.pop()
+            continue
+        out.append(seg)
+    norm = '/' + '/'.join(out)
+    if norm != '/' and path.endswith('/'):
+        norm += '/'
+    return norm, query
+
+_BOUNDARY = set('/.-_~')
+
+def path_matches(path, query, needle):
+    """True if needle appears in path at a folder boundary, followed by the end of the
+    path or one of / . - _ ~  ('/config' matches '/x/config.php', not '/configurator').
+    A needle with '?' matches a query parameter instead."""
+    needle = needle.lower()
+    if '?' in needle:
+        np, _, param = needle.partition('?')
+        if not param or ('&' + param) not in ('&' + query):
+            return False
+        return np in ('', '/') or path_matches(path, '', np)
+    needle = needle.rstrip('/')
+    if not needle:
+        return path == '/'
+    start = 0
+    while True:
+        pos = path.find(needle, start)
+        if pos < 0:
+            return False
+        end = pos + len(needle)
+        if end == len(path) or path[end] in _BOUNDARY:
+            return True
+        start = pos + 1
+
+def matches_any(entry, needles):
+    return any(path_matches(entry['norm_path'], entry['query'], n) for n in needles)
 
 def parse_line(line):
     line = line.strip()
@@ -94,11 +158,16 @@ def parse_line(line):
                       int(s[11:13]), int(s[14:16]), int(s[17:19]))
     except (ValueError, IndexError):
         return None
+    norm_path, query = normalize_path(m.group('path').strip())
+    status = m.group('status')
     return {
         'timestamp':    ts,
         'ip':           m.group('ip').strip(),
         'method':       m.group('method').strip().upper(),
         'path':         m.group('path').strip(),
+        'norm_path':    norm_path,
+        'query':        query,
+        'status':       int(status) if status and status.isdigit() else None,
         'referer':      m.group('referer').strip(),
         'ua':           m.group('ua').strip(),
         'custom_key':   m.group('custom_key').strip() if m.group('custom_key') else None,
@@ -124,8 +193,7 @@ def load_logs(folder_name):
 def is_whitelisted(entry):
     if entry['ip'] in WHITELIST_IPS:
         return True
-    path_lower = entry['path'].lower()
-    if any(path_lower.startswith(p) for p in WHITELIST_PATHS):
+    if any(entry['norm_path'].startswith(p) for p in WHITELIST_PATHS):
         return True
     ua_lower = entry['ua'].lower()
     if any(w in ua_lower for w in WHITELIST_UA):
@@ -220,6 +288,8 @@ def analyze(entries, domain_name, domain_thresholds=None):
     ip_hourly       = defaultdict(lambda: defaultdict(int))
     ip_daily        = defaultdict(set)
     ip_login_hour   = defaultdict(lambda: defaultdict(int))
+    ip_login_ok     = defaultdict(lambda: defaultdict(int))
+    ip_flagged_any  = set()
     ip_xmlrpc       = defaultdict(int)
     ip_user_enum    = defaultdict(list)
 
@@ -258,7 +328,7 @@ def analyze(entries, domain_name, domain_thresholds=None):
         hour   = e['timestamp'].strftime('%Y-%m-%d %H')
         minute = e['timestamp'].strftime('%Y-%m-%d %H:%M')
         day    = e['timestamp'].strftime('%Y-%m-%d')
-        path   = e['path'].lower()
+        path   = e['norm_path']
         ua     = e['ua'].lower()
         referer= e['referer'].lower()
         method = e['method']
@@ -269,7 +339,7 @@ def analyze(entries, domain_name, domain_thresholds=None):
         ip_daily_counts[ip][day] += 1
         all_days.add(day)
 
-        if path.startswith(ADMIN_PATH_PREFIX):
+        if ADMIN_PATH_PREFIX in path:
             ip_admin_hits[ip] += 1
             ip_admin_unique_path[ip].add(path.split('?')[0])
             if any(kw in ua for kw in ADMIN_UA_KEYWORDS):
@@ -278,16 +348,19 @@ def analyze(entries, domain_name, domain_thresholds=None):
         minute_bucket_ips[minute].add(ip)
         minute_bucket_count[minute][ip] += 1
 
-        if method == 'POST' and any(path.startswith(lp) for lp in LOGIN_PATHS):
+        # WordPress answers a failed login with 200 and a successful one with a redirect.
+        if method == 'POST' and matches_any(e, LOGIN_PATHS):
             ip_login_hour[ip][hour] += 1
+            if e['status'] in (301, 302, 303):
+                ip_login_ok[ip][hour] += 1
             # Flag if login attempt comes from an external domain or no referer
             if referer != '-' and domain_name.lower() not in referer:
                 entry_flags.append('suspicious login referer')
 
-        if method == 'POST' and any(path.startswith(xp) for xp in XMLRPC_PATHS):
+        if method == 'POST' and matches_any(e, XMLRPC_PATHS):
             ip_xmlrpc[ip] += 1
 
-        if any(path.startswith(up) for up in USER_ENUM_PATHS):
+        if matches_any(e, USER_ENUM_PATHS):
             ip_user_enum[ip].append(e['timestamp'])
 
         if e['custom_key'] and e['custom_value']:
@@ -299,19 +372,19 @@ def analyze(entries, domain_name, domain_thresholds=None):
                 custom_field_max_date = ts
 
         # Shell / backdoor probe — highest priority
-        if any(path.startswith(sp) for sp in SHELL_PROBE_PATHS):
+        if matches_any(e, SHELL_PROBE_PATHS):
             entry_flags.append('shell probe')
 
         # Exposure paths
-        elif any(path.startswith(ep) for ep in EXPOSURE_PATHS):
+        elif matches_any(e, EXPOSURE_PATHS):
             entry_flags.append('exposure path (backup/dump)')
 
         # WordPress internal — skip entirely, no flagging
-        elif any(path.startswith(wp) for wp in WORDPRESS_INTERNAL):
+        elif matches_any(e, WORDPRESS_INTERNAL):
             continue
 
         # Sensitive path
-        elif any(path.startswith(sp) for sp in SENSITIVE_PATHS):
+        elif matches_any(e, SENSITIVE_PATHS):
             entry_flags.append('sensitive path')
 
         # Suspicious user agent — skip known good bots entirely
@@ -327,6 +400,8 @@ def analyze(entries, domain_name, domain_thresholds=None):
             entry_flags.append(f'disallowed method ({method})')
 
         # Cap flagged entries to 500 to prevent memory exhaustion on massive attacks
+        if entry_flags:
+            ip_flagged_any.add(ip)
         if entry_flags and len(flagged_entries) < 500:
             flagged_entries.append({
                 'entry':   e,
@@ -363,13 +438,14 @@ def analyze(entries, domain_name, domain_thresholds=None):
                                     'reason': reason, 'threat': classify_threat(reason),
                                     'severity': 'HIGH'})
 
-    # Persistent IP alerts
+    # Persistent IP alerts — only for IPs that also sent flagged requests.
+    # Returning visitors and search engines are normal and are not alerted.
     for ip, days in ip_daily.items():
-        if ip in admin_ips:
+        if ip in admin_ips or ip not in ip_flagged_any:
             continue
         if len(days) >= thresholds.get('persistent_ip_days', 3):
             day_list = sorted(days)
-            reason   = f"active across {len(days)} days ({day_list[0]} → {day_list[-1]})"
+            reason   = f"flagged requests while active across {len(days)} days ({day_list[0]} → {day_list[-1]})"
             alerts_list.append({'ip': ip, 'when': f"{day_list[0]} → {day_list[-1]}",
                                 'count': ip_total[ip], 'reason': reason,
                                 'threat': classify_threat('persistent'), 'severity': 'MEDIUM'})
@@ -379,6 +455,9 @@ def analyze(entries, domain_name, domain_thresholds=None):
         for hour, count in hours.items():
             if count >= thresholds['login_posts_per_hour']:
                 reason = f"{count} login POSTs in one hour"
+                ok = ip_login_ok[ip].get(hour, 0)
+                if ok:
+                    reason += f", then {ok} redirect(s) — possible successful login, check this account"
                 alerts_list.append({'ip': ip, 'when': hour, 'count': count,
                                     'reason': reason, 'threat': classify_threat(reason),
                                     'severity': 'HIGH'})
@@ -503,13 +582,14 @@ def generate_report(domain, folder, alerts, flagged, ip_ranking, ip_total,
 
     # Persistent IPs
     persistent = {ip: days for ip, days in ip_daily.items() if len(days) >= PERSISTENT_IP_DAYS}
-    lines.append(f"## Persistent IPs ({len(persistent)})")
+    lines.append(f"## Returning IPs ({len(persistent)})")
     lines.append(f"")
-    lines.append(f"> IPs seen across {PERSISTENT_IP_DAYS} or more distinct days. "
-                 f"May indicate slow attacks that stay under hourly thresholds.")
+    lines.append(f"> IPs seen across {PERSISTENT_IP_DAYS} or more distinct days, for context. "
+                 f"Most are normal visitors or search engines; only those that also sent "
+                 f"flagged requests appear as Persistent threat alerts above.")
     lines.append(f"")
     if not persistent:
-        lines.append(f"No persistent IPs detected.")
+        lines.append(f"No returning IPs.")
     else:
         lines.append(f"| IP | Days active | First seen | Last seen | Total requests | Daily breakdown |")
         lines.append(f"|---|---|---|---|---|---|")
@@ -531,14 +611,14 @@ def generate_report(domain, folder, alerts, flagged, ip_ranking, ip_total,
     if not flagged:
         lines.append(f"No flagged requests detected.")
     else:
-        lines.append(f"| Timestamp | IP | Method | Path | Threat | Reason |")
-        lines.append(f"|---|---|---|---|---|---|")
+        lines.append(f"| Timestamp | IP | Method | Path | Status | Threat | Reason |")
+        lines.append(f"|---|---|---|---|---|---|---|")
         for f_ in flagged[:100]:
             e  = f_['entry']
             ts = e['timestamp'].strftime('%Y-%m-%d %H:%M:%S')
             lines.append(
-                f"| {ts} | `{e['ip']}` | {e['method']} | `{e['path']}` "
-                f"| {f_['threat']} | {', '.join(f_['reasons'])} |"
+                f"| {ts} | `{e['ip']}` | {e['method']} | `{e['path'].replace('`', '')}` "
+                f"| {e.get('status') or '-'} | {f_['threat']} | {', '.join(f_['reasons'])} |"
             )
         if len(flagged) > 100:
             lines.append(f"")
@@ -603,7 +683,7 @@ def generate_report(domain, folder, alerts, flagged, ip_ranking, ip_total,
     lines.append(f"- HIGH severity alerts: **{len(high_alerts)}**")
     lines.append(f"- MEDIUM severity alerts: **{len(medium_alerts)}**")
     lines.append(f"- LOW severity alerts: **{len(low_alerts)}**")
-    lines.append(f"- Persistent IPs (active {PERSISTENT_IP_DAYS}+ days): **{len(persistent)}**")
+    lines.append(f"- Returning IPs (active {PERSISTENT_IP_DAYS}+ days): **{len(persistent)}**")
     lines.append(f"- Flagged requests: **{len(flagged)}**")
     if custom_field_counts:
         for field_label, value_counts in custom_field_counts.items():
@@ -681,7 +761,7 @@ def main():
         print(f"  Admin session IPs: {len(res.admin_ips)}")
         print(f"  HIGH alerts: {high_count}")
         print(f"  MEDIUM alerts: {medium_count}")
-        print(f"  Persistent IPs: {persistent_count}")
+        print(f"  Returning IPs: {persistent_count}")
         print(f"  Flagged requests: {len(res.flagged_entries)}")
         if len(res.flagged_entries) >= 500:
             print(f"  Warning: flagged entries cap reached (500) — some entries were not recorded")

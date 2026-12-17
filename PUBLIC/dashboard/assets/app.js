@@ -80,10 +80,12 @@
 
     // ─── API HELPER ───────────────────────────────────────────
 
+    const CSRF = document.querySelector('meta[name="csrf-token"]')?.content || '';
+
     async function api(action, data = {}) {
         const form = new FormData();
         form.append('action',     action);
-        form.append('csrf_token', typeof CSRF !== 'undefined' ? CSRF : '');
+        form.append('csrf_token', CSRF);
         Object.entries(data).forEach(([k, v]) => {
             if (Array.isArray(v)) v.forEach(item => form.append(k + '[]', item));
             else form.append(k, v);
@@ -103,12 +105,15 @@
     window.blockIP = async function (ip) {
         if (!ip || !ip.trim()) { toast('Enter an IP address', 'warn'); return; }
         ip = ip.trim();
-        if (!confirm(`Block ${ip}?`)) return;
+        const durationSelect = document.getElementById('blockDuration');
+        const duration = durationSelect ? durationSelect.value : '0';
+        const label = durationSelect ? durationSelect.selectedOptions[0].textContent.toLowerCase() : 'permanently';
+        if (!confirm(`Block ${ip} ${duration === '0' ? 'permanently' : 'for ' + label}?`)) return;
 
-        const res = await api('block_ip', { ip });
+        const res = await api('block_ip', { ip, duration });
         if (res.ok) {
             toast(res.message, 'ok');
-            addBlockedRow(ip);
+            addBlockedRow(ip, res.until);
         } else {
             toast(res.error, 'error');
         }
@@ -126,12 +131,12 @@
     };
 
     window.unblockAll = async function () {
-        if (!confirm('Remove ALL HostLog block rules from .htaccess?')) return;
+        if (!confirm('Remove ALL HostLog blocks?')) return;
         const res = await api('unblock_all');
         if (res.ok) {
             toast(res.message, 'ok');
             const tbody = document.getElementById('blockedTableBody');
-            if (tbody) tbody.innerHTML = '<tr><td colspan="2" class="empty-state">No IPs currently blocked.</td></tr>';
+            if (tbody) tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No IPs currently blocked.</td></tr>';
             const count = document.getElementById('blockedCount');
             if (count) count.textContent = '0';
         } else {
@@ -139,7 +144,14 @@
         }
     };
 
-    function addBlockedRow(ip) {
+    function formatExpiry(until) {
+        if (!until) return 'Never';
+        const d = new Date(until * 1000);
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function addBlockedRow(ip, until) {
         const tbody = document.getElementById('blockedTableBody');
         const count = document.getElementById('blockedCount');
 
@@ -155,7 +167,8 @@
         tr.dataset.blockedIp = ip;
         tr.innerHTML = `
             <td><span class="mono">${escHtml(ip)}</span></td>
-            <td><button class="btn btn-sm btn-outline" onclick="unblockIP('${escHtml(ip)}')">Unblock</button></td>
+            <td><span class="mono small text-muted">${escHtml(formatExpiry(until))}</span></td>
+            <td><button class="btn btn-sm btn-outline" data-action="unblock" data-ip="${escHtml(ip)}">Unblock</button></td>
         `;
         tbody.appendChild(tr);
 
@@ -243,7 +256,7 @@
         form.action  = 'actions.php';
         const fields = {
             action:     'download_logs',
-            csrf_token: typeof CSRF !== 'undefined' ? CSRF : '',
+            csrf_token: CSRF,
             domain,
             date_from:  dateFrom,
             date_to:    dateTo,
@@ -297,7 +310,7 @@
         form.action  = 'actions.php';
         const fields = {
             action:     'export_custom',
-            csrf_token: typeof CSRF !== 'undefined' ? CSRF : '',
+            csrf_token: CSRF,
             domain,
             date_from:  from,
             date_to:    to,
@@ -324,6 +337,40 @@
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
     }
+
+    // ─── ACTION BUTTONS (no inline handlers, so CSP can forbid inline scripts) ──
+
+    const actions = {
+        'block':             el => window.blockIP(el.dataset.ip),
+        'unblock':           el => window.unblockIP(el.dataset.ip),
+        'whitelist-ip':      el => window.whitelistIP(el.dataset.ip),
+        'block-manual':      ()  => window.blockIP(document.getElementById('manualBlockIP')?.value || ''),
+        'unblock-all':       ()  => window.unblockAll(),
+        'whitelist-add':     ()  => window.addWhitelist(),
+        'download-raw':      ()  => window.downloadLogs(false),
+        'download-filtered': ()  => window.downloadLogs(true),
+        'delete-logs':       ()  => window.deleteLogs(),
+        'export-custom':     ()  => window.exportCustom(),
+    };
+
+    document.addEventListener('click', event => {
+        const el = event.target.closest('[data-action]');
+        if (!el || !actions[el.dataset.action]) return;
+        event.preventDefault();
+        actions[el.dataset.action](el);
+    });
+
+    document.getElementById('delRange')?.addEventListener('change', () => window.toggleSpecificDay());
+
+    document.querySelectorAll('.range-select').forEach(select => {
+        select.addEventListener('change', () => select.form.submit());
+    });
+
+    document.querySelectorAll('form[data-confirm]').forEach(form => {
+        form.addEventListener('submit', event => {
+            if (!confirm(form.dataset.confirm)) event.preventDefault();
+        });
+    });
 
     // ─── LOGIN FORM UX ────────────────────────────────────────
 

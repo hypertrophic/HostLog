@@ -27,8 +27,10 @@ $ignore_ips = ['127.0.0.1', '::1'];
 
 // --- TRUSTED PROXIES ---
 // Forwarded IP headers are ignored unless REMOTE_ADDR matches one of these
-// IPs or CIDR ranges. Only list proxies that overwrite client-supplied headers.
-// For Cloudflare, configure the current official Cloudflare IP ranges.
+// IPs or CIDR ranges.
+// Hostinger CDN on Hostinger web hosting: leave this EMPTY. The server already
+// puts the visitor's address in REMOTE_ADDR.
+// Cloudflare: list the current official Cloudflare IP ranges.
 $trusted_proxies = [];
 
 // --- CUSTOM FIELD ---
@@ -47,6 +49,18 @@ $custom_field = [
 // Leave as null to accept any value from the URL path.
 define('CUSTOM_FIELD_PATTERN', null);
 // Example: define('CUSTOM_FIELD_PATTERN', '#^ID\d+$#i');
+
+// --- BLOCKLIST ---
+// Path to the blocklist written by the HostLog dashboard (blocklist.json in your
+// hostlog-config folder). Requests from listed IPs get a 403 before your site runs.
+// This uses the real visitor IP, so blocking works behind Cloudflare.
+// Leave empty to turn blocking off.
+define('BLOCKLIST_FILE', '/home/your-username/hostlog-config/blocklist.json');
+
+// --- TIMEZONE ---
+// Timezone for log timestamps and daily file names, e.g. 'Africa/Casablanca' or 'UTC'.
+// Use the same value as HOSTLOG_TIMEZONE in the dashboard config. Empty = server default.
+define('LOG_TIMEZONE', '');
 
 // --- LOG ROTATION SIZE ---
 // Maximum log file size in bytes before rotation kicks in.

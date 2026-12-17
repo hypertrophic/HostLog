@@ -1,3 +1,12 @@
+/* Fonts are bundled locally (SIL OFL 1.1, see fonts/LICENSE-*.txt) so the dashboard makes no third-party requests. */
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 700; font-display: swap; src: url('fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/syne-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/syne-latin-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 700; font-display: swap; src: url('fonts/syne-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Syne'; font-style: normal; font-weight: 800; font-display: swap; src: url('fonts/syne-latin-800-normal.woff2') format('woff2'); }
+
 /* ============================================================
    HOSTLOG DASHBOARD — stylesheet
    Fonts: JetBrains Mono (code) + Syne (headings/UI)
@@ -281,7 +290,8 @@ body {
 }
 .theme-toggle:hover { background: rgba(255,255,255,0.1); color: #fff; }
 
-.btn-logout { font-size: 0.78em; color: rgba(226,230,238,0.5); text-decoration: none; font-weight: 600; transition: color var(--trans); }
+.logout-form { margin: 0; }
+.btn-logout { font-size: 0.78em; color: rgba(226,230,238,0.5); text-decoration: none; font-weight: 600; transition: color var(--trans); background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
 .btn-logout:hover { color: var(--danger); }
 
 .main-content {
@@ -513,6 +523,18 @@ body {
 .field-wrap input[type="password"] { font-family: var(--font-mono); letter-spacing: 0.1em; }
 .field-wrap select[multiple] { height: 100px; }
 
+.range-form { margin-left: auto; }
+.range-select {
+    background:    var(--bg-3);
+    border:        1px solid var(--border);
+    border-radius: var(--radius);
+    padding:       6px 10px;
+    color:         var(--text);
+    font-family:   var(--font-mono);
+    font-size:     0.78em;
+}
+.field-hint code { font-family: var(--font-mono); font-size: 0.95em; }
+
 .field-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
 .field-row .field-wrap { flex: 1; min-width: 140px; }
 .flex-1    { flex: 1; }
@@ -586,3 +608,7 @@ body {
     .main-content { margin-left: 0; padding: 16px; }
     .stat-grid    { grid-template-columns: 1fr 1fr; }
 }
+
+/* 3.2 — spacing for stacked fields and hints inside cards */
+.card-body .field-wrap + .field-wrap { margin-top: 12px; }
+.card-body .field-hint + .btn { margin-top: 4px; }

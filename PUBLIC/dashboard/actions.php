@@ -3,18 +3,13 @@
 //  ACTIONS.PHP — AJAX endpoint for HostLog dashboard actions
 // ============================================================
 
-require_once '/home/your-username/hostlog-config/config.php';
-require_once '/home/your-username/hostlog-config/analyzer.php';
-
-session_name(SESSION_NAME);
-session_start();
+require_once __DIR__ . '/bootstrap.php';
 
 header('Content-Type: application/json');
 
 // ─── AUTH CHECK ─────────────────────────────────────────────
 
-if (empty($_SESSION['authenticated']) || empty($_SESSION['last_activity'])
-    || (time() - $_SESSION['last_activity']) > SESSION_TIMEOUT) {
+if (!hostlog_is_authenticated()) {
     echo json_encode(['ok' => false, 'error' => 'Not authenticated']);
     exit;
 }
@@ -23,12 +18,12 @@ $_SESSION['last_activity'] = time();
 // ─── CSRF CHECK ─────────────────────────────────────────────
 
 $csrfToken = $_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
-if ($_SERVER['REQUEST_METHOD'] !== 'POST' || empty($_SESSION['csrf_token']) || !is_string($csrfToken) || !hash_equals($_SESSION['csrf_token'], $csrfToken)) {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hostlog_csrf_valid($csrfToken)) {
     echo json_encode(['ok' => false, 'error' => 'Invalid CSRF token']);
     exit;
 }
 
-$action = $_POST['action'] ?? $_GET['action'] ?? '';
+$action = (string)($_POST['action'] ?? '');
 
 // ─── HELPERS ────────────────────────────────────────────────
 
@@ -42,131 +37,93 @@ function respondError(string $msg): void {
     exit;
 }
 
-function readHtaccess(): string {
-    return file_exists(HTACCESS_PATH) ? file_get_contents(HTACCESS_PATH) : '';
+function postString(string $key): string {
+    $v = $_POST[$key] ?? '';
+    return is_string($v) ? trim($v) : '';
 }
 
-function writeHtaccess(string $content): bool {
-    return file_put_contents(HTACCESS_PATH, $content, LOCK_EX) !== false;
+function validDate(string $d): bool {
+    return $d === '' || (bool)preg_match('/^\d{4}-\d{2}-\d{2}$/', $d);
 }
 
-function getBlockedIPs(): array {
-    $content = readHtaccess();
-    preg_match_all('/# HostLog block\nDeny from ([\d\.a-fA-F:]+)/m', $content, $m);
-    return $m[1] ?? [];
-}
-
-function isValidIP(string $ip): bool {
-    return filter_var($ip, FILTER_VALIDATE_IP) !== false;
-}
+const BLOCK_DURATIONS = [0, 3600, 86400, 604800, 2592000]; // permanent, 1h, 24h, 7d, 30d
 
 // ─── ACTIONS ────────────────────────────────────────────────
 
+try {
 switch ($action) {
 
-    // --- Block an IP ---
+    // --- Block an IP (enforced by the logger, works behind Cloudflare) ---
     case 'block_ip':
-        $ip = trim($_POST['ip'] ?? '');
-        if (!isValidIP($ip)) respondError('Invalid IP address');
-
-        $content    = readHtaccess();
-        $blockEntry = "\n# HostLog block\nDeny from {$ip}\n";
-
-        if (str_contains($content, "Deny from {$ip}")) {
-            respondError('IP is already blocked');
-        }
-
-        // Ensure Order/Deny directives exist
-        if (!str_contains($content, 'Order deny,allow')) {
-            $blockEntry = "\nOrder deny,allow\n" . $blockEntry;
-        }
-
-        if (!writeHtaccess($content . $blockEntry)) {
-            respondError('Failed to write .htaccess');
-        }
-        respondOk(['message' => "Blocked {$ip}"]);
+        $ip       = postString('ip');
+        $duration = (int)($_POST['duration'] ?? 0);
+        if (!hostlog_is_valid_ip($ip)) respondError('Invalid IP address');
+        if (!in_array($duration, BLOCK_DURATIONS, true)) respondError('Invalid block duration');
+        if ($ip === hostlog_client_ip()) respondError('That is your own current IP address');
+        if (!hostlog_block($ip, $duration)) respondError('IP is already blocked');
+        respondOk(['message' => "Blocked {$ip}", 'until' => $duration > 0 ? time() + $duration : 0]);
 
     // --- Unblock an IP ---
     case 'unblock_ip':
-        $ip = trim($_POST['ip'] ?? '');
-        if (!isValidIP($ip)) respondError('Invalid IP address');
-
-        $content = readHtaccess();
-        $pattern = "/\n# HostLog block\nDeny from " . preg_quote($ip, '/') . "\n/";
-        $new     = preg_replace($pattern, '', $content);
-
-        if ($new === $content) respondError('IP was not blocked');
-        if (!writeHtaccess($new)) respondError('Failed to write .htaccess');
+        $ip = postString('ip');
+        if (!hostlog_is_valid_ip($ip)) respondError('Invalid IP address');
+        if (!hostlog_unblock($ip)) respondError('IP was not blocked');
         respondOk(['message' => "Unblocked {$ip}"]);
 
     // --- Unblock all IPs ---
     case 'unblock_all':
-        $content = readHtaccess();
-        $new     = preg_replace("/\n# HostLog block\nDeny from [\d\.a-fA-F:]+\n/", '', $content);
-        if (!writeHtaccess($new)) respondError('Failed to write .htaccess');
-        respondOk(['message' => 'All HostLog blocks removed']);
+        $n = hostlog_unblock_all();
+        respondOk(['message' => "Removed {$n} block(s)"]);
 
     // --- Get blocked IPs ---
     case 'get_blocked':
-        respondOk(['ips' => getBlockedIPs()]);
+        respondOk(['ips' => array_keys(hostlog_blocklist()), 'legacy' => hostlog_legacy_blocked()]);
 
     // --- Add to whitelist ---
     case 'whitelist_add':
-        global $whitelist;
-        $type  = $_POST['type']  ?? '';
-        $value = trim($_POST['value'] ?? '');
+        $type  = postString('type');
+        $value = postString('value');
 
-        if (!in_array($type, ['ips', 'paths', 'user_agents'])) respondError('Invalid whitelist type');
+        if (!in_array($type, ['ips', 'paths', 'user_agents'], true)) respondError('Invalid whitelist type');
         if ($value === '') respondError('Empty value');
-        if ($type === 'ips' && !isValidIP($value)) respondError('Invalid IP address');
+        if (strlen($value) > 300) respondError('Value too long');
+        if ($type === 'ips' && !hostlog_is_valid_ip($value)) respondError('Invalid IP address');
+        if (in_array($value, $whitelist[$type] ?? [], true)) respondError('Already in whitelist');
 
-        // Read current config and update whitelist
-        $configPath = __DIR__ . '/whitelist.json';
-        $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : ['ips' => [], 'paths' => [], 'user_agents' => []];
-
-        if (!is_array($wl)) respondError('Invalid whitelist file');
-        foreach (['ips', 'paths', 'user_agents'] as $key) $wl[$key] = $wl[$key] ?? [];
-        if (in_array($value, $wl[$type], true) || in_array($value, $whitelist[$type] ?? [], true)) respondError('Already in whitelist');
-        $wl[$type][] = $value;
-
-        if (file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX) === false) respondError('Failed to write whitelist');
+        $added = hostlog_json_update(WHITELIST_FILE, function (array &$wl) use ($type, $value) {
+            $wl[$type] = array_values((array)($wl[$type] ?? []));
+            if (in_array($value, $wl[$type], true)) return false;
+            $wl[$type][] = $value;
+            return true;
+        });
+        if (!$added) respondError('Already in whitelist');
         respondOk(['message' => "Added {$value} to whitelist"]);
 
     // --- Remove from whitelist ---
     case 'whitelist_remove':
-        $type  = $_POST['type']  ?? '';
-        $value = trim($_POST['value'] ?? '');
+        $type  = postString('type');
+        $value = postString('value');
 
         if (!in_array($type, ['ips', 'paths', 'user_agents'], true)) respondError('Invalid whitelist type');
         if (in_array($value, $whitelist[$type] ?? [], true)) respondError('Remove this entry from the dashboard config file');
-        $configPath = __DIR__ . '/whitelist.json';
-        $wl = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : [];
-        $wl = is_array($wl) ? $wl : [];
-        foreach (['ips', 'paths', 'user_agents'] as $key) $wl[$key] = $wl[$key] ?? [];
-        $wl[$type] = array_values(array_filter($wl[$type], fn($v) => $v !== $value));
-        if (file_put_contents($configPath, json_encode($wl, JSON_PRETTY_PRINT), LOCK_EX) === false) respondError('Failed to write whitelist');
+        hostlog_json_update(WHITELIST_FILE, function (array &$wl) use ($type, $value) {
+            $wl[$type] = array_values(array_filter((array)($wl[$type] ?? []), fn($v) => $v !== $value));
+        });
         respondOk(['message' => "Removed {$value} from whitelist"]);
 
     // --- Get whitelist ---
     case 'get_whitelist':
-        $configPath = __DIR__ . '/whitelist.json';
-        $runtime = file_exists($configPath) ? json_decode(file_get_contents($configPath), true) : [];
-        $runtime = is_array($runtime) ? $runtime : [];
-        $effective = [];
-        foreach (['ips', 'paths', 'user_agents'] as $type) {
-            $effective[$type] = array_values(array_unique(array_merge($whitelist[$type] ?? [], $runtime[$type] ?? [])));
-        }
-        respondOk(['whitelist' => $effective]);
+        respondOk(['whitelist' => hostlog_effective_whitelist()]);
 
     // --- Download logs ---
     case 'download_logs':
-        global $host_map;
-        $domain    = $_POST['domain'] ?? '';
-        $dateFrom  = $_POST['date_from'] ?? '';
-        $dateTo    = $_POST['date_to']   ?? '';
-        $filtered  = ($_POST['filtered'] ?? '0') === '1';
+        $domain    = postString('domain');
+        $dateFrom  = postString('date_from');
+        $dateTo    = postString('date_to');
+        $filtered  = postString('filtered') === '1';
 
         if (!isset($host_map[$domain])) respondError('Invalid domain');
+        if (!validDate($dateFrom) || !validDate($dateTo)) respondError('Invalid date');
         $folder = LOG_BASE_PATH . '/' . $host_map[$domain];
         if (!is_dir($folder)) respondError('Log folder not found');
 
@@ -206,15 +163,14 @@ switch ($action) {
 
     // --- Delete logs ---
     case 'delete_logs':
-        global $host_map;
         $domains  = $_POST['domains'] ?? [];
-        $range    = $_POST['range']   ?? '';
-        $specific = $_POST['specific_day'] ?? '';
+        $range    = postString('range');
+        $specific = postString('specific_day');
 
-        if (empty($domains)) respondError('No domains selected');
+        if (!is_array($domains) || empty($domains)) respondError('No domains selected');
 
         $cutoff = null;
-        if ($range === 'specific' && $specific) {
+        if ($range === 'specific' && $specific !== '' && validDate($specific)) {
             $cutoff = ['exact' => $specific];
         } elseif (in_array($range, ['30', '60', '90'])) {
             $cutoff = ['before' => date('Y-m-d', strtotime("-{$range} days"))];
@@ -224,7 +180,7 @@ switch ($action) {
 
         $deleted = 0;
         foreach ($domains as $domain) {
-            if (!isset($host_map[$domain])) continue;
+            if (!is_string($domain) || !isset($host_map[$domain])) continue;
             $folder = LOG_BASE_PATH . '/' . $host_map[$domain];
             $files  = glob($folder . '/access-*.log') ?: [];
             foreach ($files as $f) {
@@ -241,20 +197,15 @@ switch ($action) {
 
     // --- Custom field export ---
     case 'export_custom':
-        global $host_map, $thresholds, $domain_thresholds, $whitelist,
-               $login_paths, $wordpress_internal_paths, $sensitive_paths,
-               $shell_probe_paths, $exposure_paths, $xmlrpc_paths,
-               $user_enum_paths, $allowed_methods, $suspicious_user_agents,
-               $known_good_bots, $hosting_ipv6_prefixes;
-
-        $domain   = $_POST['domain']    ?? '';
-        $dateFrom = $_POST['date_from'] ?? date('Y-m-d', strtotime('-90 days'));
-        $dateTo   = $_POST['date_to']   ?? date('Y-m-d');
+        $domain   = postString('domain');
+        $dateFrom = postString('date_from') ?: date('Y-m-d', strtotime('-90 days'));
+        $dateTo   = postString('date_to')   ?: date('Y-m-d');
 
         if (!isset($host_map[$domain])) respondError('Invalid domain');
+        if (!validDate($dateFrom) || !validDate($dateTo)) respondError('Invalid date');
         $folder = LOG_BASE_PATH . '/' . $host_map[$domain];
 
-        $analyzer = new HostLogAnalyzer(buildAnalyzerConfig());
+        $analyzer = new HostLogAnalyzer(hostlog_analyzer_config());
         $entries  = $analyzer->loadLogs($folder, $dateFrom, $dateTo);
         $results  = $analyzer->analyze($entries, $domain, $domain_thresholds[$domain] ?? []);
 
@@ -277,31 +228,12 @@ switch ($action) {
     default:
         respondError('Unknown action');
 }
+} catch (RuntimeException $e) {
+    respondError('Storage error: ' . $e->getMessage() . '. Check that the hostlog-config folder is writable.');
+}
 
 // ─── HELPERS ────────────────────────────────────────────────
 
 function slugify(string $s): string {
     return preg_replace('/[^a-z0-9]+/', '-', strtolower($s));
-}
-
-function buildAnalyzerConfig(): array {
-    global $thresholds, $whitelist, $login_paths, $wordpress_internal_paths,
-           $sensitive_paths, $shell_probe_paths, $exposure_paths, $xmlrpc_paths,
-           $user_enum_paths, $allowed_methods, $suspicious_user_agents,
-           $known_good_bots, $hosting_ipv6_prefixes;
-    return [
-        'thresholds'               => $thresholds,
-        'whitelist'                => array_map(fn($type) => array_merge($whitelist[$type] ?? [], (json_decode(@file_get_contents(__DIR__ . '/whitelist.json'), true) ?: [])[$type] ?? []), array_combine(['ips','paths','user_agents'], ['ips','paths','user_agents'])),
-        'login_paths'              => $login_paths,
-        'wordpress_internal_paths' => $wordpress_internal_paths,
-        'sensitive_paths'          => $sensitive_paths,
-        'shell_probe_paths'        => $shell_probe_paths,
-        'exposure_paths'           => $exposure_paths,
-        'xmlrpc_paths'             => $xmlrpc_paths,
-        'user_enum_paths'          => $user_enum_paths,
-        'allowed_methods'          => $allowed_methods,
-        'suspicious_user_agents'   => $suspicious_user_agents,
-        'known_good_bots'          => $known_good_bots,
-        'hosting_ipv6_prefixes'    => $hosting_ipv6_prefixes,
-    ];
 }
