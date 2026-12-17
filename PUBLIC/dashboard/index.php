@@ -170,7 +170,7 @@ if (!$setupMode && $_SERVER['REQUEST_METHOD'] === 'POST' && !$locked) try {
         </form>
         <?php endif; ?>
 
-        <p class="login-footer">HostLog v3.2.0</p>
+        <p class="login-footer">HostLog v3.2.1</p>
     </div>
 </div>
 

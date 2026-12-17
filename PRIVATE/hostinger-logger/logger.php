@@ -69,6 +69,15 @@ function hostlog_logger_sanitize(string $value, int $max_length = 300): string {
     return substr(trim($value), 0, $max_length);
 }
 
+// IPv6 users normally get a whole /64 network and can switch addresses inside it
+// at will, so IPv6 blocks apply to the /64. IPv4 addresses are used as they are.
+function hostlog_logger_block_key(string $ip): string {
+    if (strpos($ip, ':') === false) return $ip;
+    $bin = @inet_pton($ip);
+    if ($bin === false || strlen($bin) !== 16) return $ip;
+    return inet_ntop(substr($bin, 0, 8) . str_repeat("\0", 8)) . '/64';
+}
+
 function hostlog_logger_is_blocked(string $ip, string $file): bool {
     if ($file === '' || !is_file($file)) return false;
     // Shared lock: the dashboard rewrites this file under an exclusive lock.
@@ -80,8 +89,10 @@ function hostlog_logger_is_blocked(string $ip, string $file): bool {
     fclose($fh);
     if ($raw === false || $raw === '') return false;
     $list = json_decode($raw, true);
-    if (!is_array($list) || !isset($list[$ip]) || !is_array($list[$ip])) return false;
-    $until = (int)($list[$ip]['until'] ?? 0);
+    if (!is_array($list)) return false;
+    $entry = $list[hostlog_logger_block_key($ip)] ?? $list[$ip] ?? null;
+    if (!is_array($entry)) return false;
+    $until = (int)($entry['until'] ?? 0);
     return $until === 0 || $until > time();
 }
 

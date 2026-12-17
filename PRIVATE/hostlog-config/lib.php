@@ -85,6 +85,20 @@ function hostlog_is_valid_ip(string $ip): bool {
     return filter_var($ip, FILTER_VALIDATE_IP) !== false;
 }
 
+/**
+ * Key used for lockouts and blocks. IPv6 users normally get a whole /64 network and
+ * can switch addresses inside it at will, so IPv6 is handled per /64. Accepts an IP or
+ * an IPv6 "/64" key; returns null for anything else.
+ */
+function hostlog_block_key(string $value): ?string {
+    $value = trim($value);
+    if (substr($value, -3) === '/64') $value = substr($value, 0, -3);
+    $bin = @inet_pton($value);
+    if ($bin === false || !hostlog_is_valid_ip($value)) return null;
+    if (strlen($bin) === 4) return $value;
+    return inet_ntop(substr($bin, 0, 8) . str_repeat("\0", 8)) . '/64';
+}
+
 // ─── SESSION AND HEADERS ────────────────────────────────────
 
 function hostlog_is_https(): bool {
@@ -188,6 +202,7 @@ function hostlog_json_read(string $path): array {
 
 /** Seconds the given IP is still locked out for, or 0. */
 function hostlog_lockout_remaining(string $ip): int {
+    $ip   = hostlog_block_key($ip) ?? $ip;
     $data = hostlog_json_read(LOCKOUT_FILE);
     $until = (int)($data[$ip]['locked_until'] ?? 0);
     return max(0, $until - time());
@@ -195,6 +210,7 @@ function hostlog_lockout_remaining(string $ip): int {
 
 /** Records a failed attempt. Returns seconds locked (0 if not locked yet) and attempts left. */
 function hostlog_lockout_fail(string $ip): array {
+    $ip = hostlog_block_key($ip) ?? $ip;
     return hostlog_json_update(LOCKOUT_FILE, function (array &$data) use ($ip) {
         $now = time();
         // Prune stale entries so a distributed attack cannot grow the file without limit.
@@ -224,6 +240,7 @@ function hostlog_lockout_fail(string $ip): array {
 }
 
 function hostlog_lockout_clear(string $ip): void {
+    $ip = hostlog_block_key($ip) ?? $ip;
     hostlog_json_update(LOCKOUT_FILE, function (array &$data) use ($ip) { unset($data[$ip]); });
 }
 
@@ -284,7 +301,7 @@ function hostlog_totp_verify(string $code): bool {
 
 // ─── BLOCKLIST (enforced by the logger) ─────────────────────
 
-/** Active blocks as ip => ['until' => int (0 = permanent), 'added' => int]. */
+/** Active blocks as key => ['until' => int (0 = permanent), 'added' => int]. Keys: IPv4 or IPv6 /64. */
 function hostlog_blocklist(): array {
     $now  = time();
     $list = [];
@@ -296,6 +313,7 @@ function hostlog_blocklist(): array {
 }
 
 function hostlog_block(string $ip, int $seconds): bool {
+    $ip = hostlog_block_key($ip) ?? $ip;
     return hostlog_json_update(BLOCKLIST_FILE, function (array &$data) use ($ip, $seconds) {
         $now = time();
         foreach ($data as $k => $e) {
@@ -308,12 +326,14 @@ function hostlog_block(string $ip, int $seconds): bool {
 }
 
 function hostlog_unblock(string $ip): bool {
+    $legacyIp = $ip;
+    $ip = hostlog_block_key($ip) ?? $ip;
     $removed = hostlog_json_update(BLOCKLIST_FILE, function (array &$data) use ($ip) {
         if (!isset($data[$ip])) return false;
         unset($data[$ip]);
         return true;
     });
-    return hostlog_legacy_unblock($ip) || $removed;
+    return hostlog_legacy_unblock($legacyIp) || $removed;
 }
 
 function hostlog_unblock_all(): int {

@@ -57,16 +57,18 @@ switch ($action) {
     case 'block_ip':
         $ip       = postString('ip');
         $duration = (int)($_POST['duration'] ?? 0);
-        if (!hostlog_is_valid_ip($ip)) respondError('Invalid IP address');
+        $key      = hostlog_block_key($ip);
+        if ($key === null) respondError('Invalid IP address');
         if (!in_array($duration, BLOCK_DURATIONS, true)) respondError('Invalid block duration');
-        if ($ip === hostlog_client_ip()) respondError('That is your own current IP address');
-        if (!hostlog_block($ip, $duration)) respondError('IP is already blocked');
-        respondOk(['message' => "Blocked {$ip}", 'until' => $duration > 0 ? time() + $duration : 0]);
+        if ($key === hostlog_block_key(hostlog_client_ip())) respondError('That is your own current IP address (or your own IPv6 network)');
+        if (!hostlog_block($key, $duration)) respondError('IP is already blocked');
+        $label = $key === $ip ? $ip : "{$key} (IPv6 network of {$ip})";
+        respondOk(['message' => "Blocked {$label}", 'key' => $key, 'until' => $duration > 0 ? time() + $duration : 0]);
 
     // --- Unblock an IP ---
     case 'unblock_ip':
         $ip = postString('ip');
-        if (!hostlog_is_valid_ip($ip)) respondError('Invalid IP address');
+        if (hostlog_block_key($ip) === null) respondError('Invalid IP address');
         if (!hostlog_unblock($ip)) respondError('IP was not blocked');
         respondOk(['message' => "Unblocked {$ip}"]);
 
